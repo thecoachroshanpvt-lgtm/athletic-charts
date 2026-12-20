@@ -41,6 +41,8 @@ const TOKEN = process.env.NOTION_TOKEN;
 // The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
 const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
 const POSTURE_DB = process.env.NOTION_POSTURE_DB || "43cd769fcf23810cb032cfcdf0560a89";
+const CORE_DB = process.env.NOTION_CORE_DB || "43cd769fcf23815380bbd40417b13980";
+const MCGILL_DB = process.env.NOTION_MCGILL_DB || "43cd769fcf238126aea9fa6a4c7246a0";
 const BALANCE_DB = process.env.NOTION_BALANCE_DB || "43cd769fcf2381d1bbf2ee43a5571d2b";
 const MOBILITY_DB = process.env.NOTION_MOBILITY_DB || "43cd769fcf23816ab13dc120662ae60a";
 const IDS = {
@@ -189,10 +191,36 @@ function mobilityCharts(rows) {
     if (u === "score 0-5") { m.range = [0, 5]; m.note = "Score 0-5: higher is better"; }
     else if (u === "errors") { m.decimals = 0; m.note = "Errors: lower is better"; }
     else if (u === "sec") m.note = "Seconds held: higher is better";
+    else if (u === "reps") { m.decimals = 0; m.note = "Reps: higher is better"; }
     if (left.length && right.length) { m.points = left; m.label1 = "Left"; m.extra = [{ label: "Right", points: right }]; }
     else m.points = left.length ? left : right;
     return m;
   });
+}
+function readMcgill(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return { date: dateOf(p["Date"]), flexor: num(p["Flexor hold (sec)"]), extensor: num(p["Extensor hold (sec)"]), right: num(p["Right side bridge (sec)"]), left: num(p["Left side bridge (sec)"]) };
+  }).filter((r) => r.date && [r.flexor, r.extensor, r.right, r.left].some((v) => typeof v === "number"));
+}
+const isN = (v) => typeof v === "number";
+const ratio = (a, b) => (isN(a) && isN(b) && b > 0 ? Math.round((a / b) * 100) / 100 : null);
+// One card with tab buttons. Ratios are worked out here from the raw times. Notes are never published.
+function mcgillCard(rows) {
+  if (!rows.length) return [];
+  const ser = (fn) => seriesFrom(rows.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => isN(r.v.x)), "x");
+  const avgSide = (r) => (isN(r.left) && isN(r.right) ? (r.left + r.right) / 2 : null);
+  return [{
+    title: "McGill torso endurance", keep: true,
+    tabs: [
+      { label: "Flexor", unit: "sec", decimals: 0, points: ser((r) => r.flexor), note: "Trunk flexor hold: higher is better" },
+      { label: "Extensor", unit: "sec", decimals: 0, points: ser((r) => r.extensor), note: "Trunk extensor hold: higher is better" },
+      { label: "Side bridge", unit: "sec", decimals: 0, points: ser((r) => r.left), label1: "Left", extra: [{ label: "Right", points: ser((r) => r.right) }], note: "Side bridge hold: higher is better" },
+      { label: "Flexor : Extensor", unit: "ratio", decimals: 2, points: ser((r) => ratio(r.flexor, r.extensor)), note: "McGill goal: under 1.0" },
+      { label: "Side bridge : Extensor", unit: "ratio", decimals: 2, points: ser((r) => { const a = avgSide(r); return ratio(a, r.extensor); }), note: "McGill goal: under 0.75 (average of both sides)" },
+      { label: "Right : Left", unit: "ratio", decimals: 2, points: ser((r) => ratio(r.right, r.left)), note: "Goal: close to 1.0 (sides within 5%)" },
+    ],
+  }];
 }
 function readPerf(rows) {
   return rows
@@ -239,6 +267,12 @@ function sampleData() {
   for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
   const posture = [];
   for (let i = 0; i < 6; i++) { posture.push({ issue: "Neck - forward head", date: days(i * 14), status: i > 4 ? "Solved" : "On process", pct: 10 + i * 16 }); posture.push({ issue: "Shoulders - rounded shoulders", date: days(i * 14), status: "On process", pct: 5 + i * 9 }); }
+  const core = [], mcgill = [];
+  for (let i = 0; i < 6; i++) {
+    core.push({ test: "Plank", date: days(i * 14), unit: "sec", left: 60 + i * 12, right: undefined });
+    core.push({ test: "Side plank", date: days(i * 14), unit: "sec", left: 30 + i * 6, right: 24 + i * 7 });
+    mcgill.push({ date: days(i * 14), flexor: 80 + i * 10, extensor: 100 + i * 12, right: 50 + i * 6, left: 45 + i * 7 });
+  }
   const balance = [];
   for (let i = 0; i < 6; i++) {
     balance.push({ test: "Single-leg stance (eyes open)", date: days(i * 14), unit: "sec", left: 20 + i * 5, right: 15 + i * 6 });
@@ -250,7 +284,7 @@ function sampleData() {
     mobility.push({ test: "Wide sit", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: undefined });
     mobility.push({ test: "Hip internal rotation", date: days(i * 14), unit: "degrees", left: 30 + i * 3, right: 26 + i * 4 });
   }
-  return { body, meas, perf, heart, posture, mobility, balance };
+  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -403,7 +437,7 @@ const fmtD=(ms)=>new Date(ms).toLocaleDateString("en-GB",{day:"numeric",month:"s
 const g=document.getElementById("g");
 if(!CHARTS.length){g.outerHTML='<div class="empty">No entries for this section yet. Add records in Notion and they appear here after the next update.</div>';}
 for(const c of CHARTS){
-  const tabs=c.tabs||[{label:"",unit:c.unit,points:c.points,decimals:c.decimals,note:c.note}];
+  const tabs=c.tabs||[{label:"",unit:c.unit,points:c.points,decimals:c.decimals,note:c.note,range:c.range,extra:c.extra,label1:c.label1}];
   const card=document.createElement("div");card.className="card";
   card.innerHTML='<div class="t"></div><div class="tabs"></div><div class="bd"></div>';
   card.querySelector(".t").textContent=c.title;
@@ -450,13 +484,17 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [];
-  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance } = sampleData());
+  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [];
+  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
+    try { core = readMobility(await fetchAllRows(CORE_DB)); }
+    catch (e) { console.warn("Core tracker table not readable (is it shared with the integration?):", e.message); }
+    try { mcgill = readMcgill(await fetchAllRows(MCGILL_DB)); }
+    catch (e) { console.warn("McGill table not readable (is it shared with the integration?):", e.message); }
     try { balance = readMobility(await fetchAllRows(BALANCE_DB)); }
     catch (e) { console.warn("Balance tracker table not readable (is it shared with the integration?):", e.message); }
     try { mobility = readMobility(await fetchAllRows(MOBILITY_DB)); }
@@ -470,6 +508,7 @@ async function main() {
     "body-measurements": measCharts(body, meas),
     ...ps,
   };
+  byId.core = [...mcgillCard(mcgill), ...mobilityCharts(core), ...ps.core];
   byId.balance = [...mobilityCharts(balance), ...ps.balance];
   byId["flexibility-mobility"] = [...mobilityCharts(mobility), ...ps["flexibility-mobility"]];
   byId.posture = [...postureCharts(posture), ...ps.posture];
