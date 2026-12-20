@@ -56,6 +56,9 @@ const BALANCE_DB = process.env.NOTION_BALANCE_DB || "43cd769fcf2381d1bbf2ee43a55
 const MOBILITY_DB = process.env.NOTION_MOBILITY_DB || "43cd769fcf23816ab13dc120662ae60a";
 const NUTRITION_DB = process.env.NOTION_NUTRITION_DB || "435d769fcf2381afabd9edf0d8d29fe7";
 const TARGETS_DB = process.env.NOTION_TARGETS_DB || "43cd769fcf23813aac2fd8bba7c00b75";
+const SESSIONS_DB = process.env.NOTION_SESSIONS_DB || "436d769fcf23816e9344d263220df951";
+const WATER_GOAL = Number(process.env.WATER_GOAL_L || 3);
+const UTC_OFFSET_H = Number(process.env.UTC_OFFSET_HOURS || 4);
 const IDS = {
   bca: process.env.NOTION_BCA_DB,
   meas: process.env.NOTION_MEASUREMENTS_DB,
@@ -896,6 +899,67 @@ render();
 </script></body></html>`;
 }
 
+// ---------- Streaks (training, water, meals) ----------
+// Reads only dates and yes/no results. Session names, meal names and notes are never published.
+const dayAdd = (iso, n) => new Date(Date.parse(iso + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+function readSessions(rows) {
+  return rows.map((r) => ({ date: dateOf(r.properties["Date"]), done: r.properties["Status"]?.select?.name === "Done" })).filter((r) => r.date);
+}
+function streakStats(set, today) {
+  let cur = 0, d = set.has(today) ? today : dayAdd(today, -1);
+  while (set.has(d)) { cur++; d = dayAdd(d, -1); }
+  let best = 0, run = 0, prev = null;
+  for (const x of [...set].filter((x) => x <= today).sort()) { run = prev && dayAdd(prev, 1) === x ? run + 1 : 1; best = Math.max(best, run); prev = x; }
+  const last = [];
+  for (let i = 29; i >= 0; i--) { const x = dayAdd(today, -i); last.push({ d: x, on: set.has(x) }); }
+  return { cur, best, last, n7: last.slice(-7).filter((x) => x.on).length, n30: last.filter((x) => x.on).length, todayDone: set.has(today) };
+}
+function buildStreaks(sessions, nutrition, today) {
+  const train = new Set(sessions.filter((r) => r.done).map((r) => r.date));
+  const waterBy = new Map(), meal = new Set();
+  for (const r of nutrition) {
+    if (isN(r.water)) waterBy.set(r.date, (waterBy.get(r.date) ?? 0) + r.water);
+    if (isN(r.kcal) && r.kcal > 0) meal.add(r.date);
+  }
+  const water = new Set([...waterBy].filter(([, v]) => v >= WATER_GOAL - 1e-9).map(([k]) => k));
+  return [
+    { key: "train", icon: "🏋️", title: "Training", rule: "A day counts when a session is marked Done. Rest days break the streak.", color: "#fb923c", ...streakStats(train, today) },
+    { key: "water", icon: "💧", title: WATER_GOAL + " L Water", rule: "A day counts when your logged water adds up to " + WATER_GOAL + " L or more.", color: "#38bdf8", ...streakStats(water, today) },
+    { key: "meal", icon: "🍽️", title: "Meals logged", rule: "A day counts when at least one meal is in your Nutrition Log.", color: "#4ade80", ...streakStats(meal, today) },
+  ];
+}
+function sampleStreaks(today) {
+  const sess = [], nut = [];
+  for (let i = 0; i < 120; i++) {
+    const d = dayAdd(today, -i);
+    if (i > 2 && i % 3 !== 0) sess.push({ date: d, done: true });
+    if (i !== 5 && i !== 6) nut.push({ date: d, kcal: 2200, water: i % 7 === 3 ? 2 : 3.2 });
+  }
+  return buildStreaks(sess, nut, today);
+}
+function streaksPage(sec, streaks, today, updated) {
+  const card = (s) => `<section class="c" style="--a:${s.color}">
+<div class="h"><span class="i">${s.icon}</span><span class="t">${esc(s.title)}</span>${s.todayDone ? '<span class="ok">Done today</span>' : '<span class="no">Not yet today</span>'}</div>
+<div class="big"><b>${s.cur}</b><span>day${s.cur === 1 ? "" : "s"} in a row</span></div>
+<div class="row"><div><b>${s.best}</b><small>best streak</small></div><div><b>${s.n7}/7</b><small>last 7 days</small></div><div><b>${s.n30}/30</b><small>last 30 days</small></div></div>
+<div class="dots">${s.last.map((x) => `<i class="${x.on ? "on" : ""}" title="${x.d}"></i>`).join("")}</div>
+<p class="r">${esc(s.rule)}</p></section>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>${esc(sec.title)}</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#0f1318;color:#e8ecf1;font:14px/1.4 -apple-system,system-ui,Segoe UI,sans-serif;padding:14px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.c{background:#171c23;border:1px solid #232a33;border-radius:14px;padding:14px;border-top:3px solid var(--a)}
+.h{display:flex;align-items:center;gap:8px}.i{font-size:20px}.t{font-weight:600;flex:1}
+.ok,.no{font-size:11px;padding:2px 8px;border-radius:99px}.ok{background:#14532d;color:#86efac}.no{background:#2a2f37;color:#9aa5b1}
+.big{margin:10px 0 8px;display:flex;align-items:baseline;gap:8px}.big b{font-size:44px;line-height:1;color:var(--a)}.big span{color:#9aa5b1}
+.row{display:flex;gap:14px;margin-bottom:10px}.row b{display:block;font-size:16px}.row small{color:#6b7683;font-size:11px}
+.dots{display:flex;flex-wrap:wrap;gap:4px}.dots i{width:14px;height:14px;border-radius:4px;background:#232a33}.dots i.on{background:var(--a)}
+.r{color:#6b7683;font-size:11px;margin:10px 0 0}.f{color:#6b7683;font-size:11px;margin-top:12px}</style></head><body>
+<div class="g">${streaks.map(card).join("")}</div>
+<div class="f">Last 30 days, oldest on the left. Streak counts up to ${today}. Updated ${updated}.</div></body></html>`;
+}
+
 // ---------- 5. HTML ----------
 const SECTIONS = [
   { id: "body-composition", n: 1, title: "BCA · Body Composition", accent: "#5eead4" },
@@ -919,6 +983,7 @@ const SECTIONS = [
   { id: "saq", n: 10, title: "SAQ · Speed, Agility, Quickness", accent: "#f0abfc" },
   { id: "power", n: 11, title: "Power", accent: "#facc15" },
   { id: "nutrition", n: 12, title: "Nutrition · Calories and macros", accent: "#fbbf24" },
+  { id: "streaks", n: 13, title: "Streaks · Training, water, meals", accent: "#fb923c" },
 ];
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1002,9 +1067,10 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
+  let streaks = [], nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
   if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power } = sampleData());
-  if (SAMPLE) { const sn = sampleNutrition(); nutriDays = nutritionDays(sn.rows, sn.targets); }
+  const todayIso = new Date(Date.now() + UTC_OFFSET_H * 3600000).toISOString().slice(0, 10);
+  if (SAMPLE) { const sn = sampleNutrition(); nutriDays = nutritionDays(sn.rows, sn.targets); streaks = sampleStreaks(todayIso); }
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas) throw new Error("Missing NOTION_TOKEN or one of the 2 database IDs (see SETUP.md).");
     [body, meas] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas))];
@@ -1046,6 +1112,9 @@ async function main() {
       let tRows = [];
       try { tRows = readTargets(await fetchAllRows(TARGETS_DB)); } catch (e) { console.warn("Daily targets table not readable (is it shared with the integration?):", e.message); }
       nutriDays = nutritionDays(nRows, tRows);
+      let sRows = [];
+      try { sRows = readSessions(await fetchAllRows(SESSIONS_DB)); } catch (e) { console.warn("Daily sessions table not readable (is it shared with the integration?):", e.message); }
+      streaks = buildStreaks(sRows, nRows, todayIso);
     } catch (e) { console.warn("Nutrition log not readable (is it shared with the integration?):", e.message); }
   }
   const ps = perfCharts(perf, body);
@@ -1089,7 +1158,7 @@ async function main() {
   writeFileSync(join(out, "robots.txt"), "User-agent: *\nDisallow: /\n");
   const updated = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
   writeFileSync(join(dir, "index.html"), indexPage(updated));
-  for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : page(s, byId[s.id], updated));
+  for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : s.id === "streaks" ? streaksPage(s, streaks, todayIso, updated) : page(s, byId[s.id], updated));
   console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "), `nutrition days=${nutriDays.length}`);
 }
 main().catch((e) => { console.error("BUILD FAILED:", e.message); process.exit(1); });
