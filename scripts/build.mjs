@@ -105,6 +105,7 @@ function readPerf(rows) {
       return {
         test: textOf(p["Test"]),
         type: p["Type"]?.select?.name ?? "",
+        section: p["Section"]?.select?.name ?? "",
         date: dateOf(p["Date"]),
         reps: num(p["Reps"]),
         kg: num(p["Weight (kg)"]),
@@ -192,7 +193,10 @@ function measCharts(body, meas) {
   return list;
 }
 
-function pickSection(testName, type) {
+const SECTION_NAMES = { strength: "strength", power: "power", endurance: "endurance", mobility: "mobility", flexibility: "flexibility", movement: "movement" };
+function pickSection(testName, type, chosen) {
+  const c = SECTION_NAMES[(chosen || "").toLowerCase()];
+  if (c) return c; // the "Section" column in Notion wins over keywords
   const n = testName.toLowerCase();
   for (const sec of config.sectionOrder) {
     if (config.sections[sec]?.keywords.some((w) => n.includes(w.toLowerCase()))) return sec;
@@ -211,11 +215,12 @@ function perfCharts(perf, body) {
   }
   const sections = { strength: [], power: [], endurance: [], mobility: [], flexibility: [], movement: [] };
   for (const { name, rows } of groups.values()) {
-    const sec = pickSection(name, rows[0].type);
+    const sec = pickSection(name, rows[0].type, rows.find((r) => r.section)?.section);
+    const metrics = [];
     const add = (suffix, unit, fn, decimals = 1, note) => {
       const recs = rows.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => typeof r.v.x === "number" && isFinite(r.v.x));
       const points = seriesFrom(recs, "x");
-      if (points.length) sections[sec].push({ title: `${name} — ${suffix}`, unit, points, decimals, note });
+      if (points.length) metrics.push({ label: unit === suffix ? suffix : suffix + " (" + unit + ")", unit, points, decimals, note });
     };
     add("Load", "kg", (r) => r.kg);
     add("Reps", "reps", (r) => r.reps);
@@ -229,6 +234,7 @@ function perfCharts(perf, body) {
     add("Distance", "miles", (r) => r.mi, 2);
     add("Duration", "min", (r) => r.min);
     if (rows.some((r) => r.km && r.min)) add("Pace", "min/km", (r) => (r.km && r.min ? r.min / r.km : null), 2, "Duration ÷ distance (lower is faster)");
+    if (metrics.length) sections[sec].push({ title: name, tabs: metrics });
   }
   return sections;
 }
@@ -266,6 +272,7 @@ h1{font-size:15px;letter-spacing:.14em;text-transform:uppercase;margin:0;font-we
 .up{color:${sec.accent}}
 .cv{position:relative;height:150px;margin-top:10px}
 .note{font-size:10.5px;color:#6b7683;margin:2px 0 4px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.tabs button{background:#171c22;color:#9aa5b1;border:1px solid #232b34;border-radius:999px;padding:5px 11px;font-size:11px;font-family:inherit}.tabs button.on{background:${sec.accent};color:#0b0d10;border-color:${sec.accent};font-weight:700}
 .none{color:#6b7683;font-size:12px;border:1px dashed #2a323c;border-radius:10px;padding:34px 12px;margin:12px 0 8px;text-align:center}
 .empty{color:#6b7683;font-size:13px;border:1px dashed #2a323c;border-radius:14px;padding:28px;text-align:center}
 </style></head><body>
@@ -277,26 +284,37 @@ const fmtD=(ms)=>new Date(ms).toLocaleDateString("en-GB",{day:"numeric",month:"s
 const g=document.getElementById("g");
 if(!CHARTS.length){g.outerHTML='<div class="empty">No entries for this section yet. Add records in Notion and they appear here after the next update.</div>';}
 for(const c of CHARTS){
+  const tabs=c.tabs||[{label:"",unit:c.unit,points:c.points,decimals:c.decimals,note:c.note}];
   const card=document.createElement("div");card.className="card";
-  if(!c.points.length){card.innerHTML='<div class="t"></div><div class="u"></div><div class="none">No entries yet. Add this value in Notion and it will appear here.</div>';card.querySelector(".t").textContent=c.title;card.querySelector(".u").textContent="Unit: "+c.unit;g.appendChild(card);continue;}
-  const pts=c.points.map(([d,v])=>({x:Date.parse(d),y:v}));
-  const last=pts[pts.length-1],first=pts[0];
-  const diff=last.y-first.y;
-  const dTxt=pts.length>1?((diff>=0?"+":"")+diff.toFixed(c.decimals)+" "+c.unit+" since "+fmtD(first.x)):"First entry "+fmtD(first.x);
-  card.innerHTML='<div class="top"><div><div class="t"></div><div class="u"></div></div><div><div class="big">'+last.y.toFixed(c.decimals)+'<small></small></div><div class="d"></div></div></div>'+(c.note?'<div class="note"></div>':'')+'<div class="cv"><canvas></canvas></div>';
+  card.innerHTML='<div class="t"></div><div class="tabs"></div><div class="bd"></div>';
   card.querySelector(".t").textContent=c.title;
-  card.querySelector(".u").textContent="Unit: "+c.unit+" · "+pts.length+" entr"+(pts.length===1?"y":"ies");
-  card.querySelector("small").textContent=c.unit;
-  card.querySelector(".d").textContent=dTxt;
-  if(c.note)card.querySelector(".note").textContent=c.note;
+  const tabsEl=card.querySelector(".tabs"),bd=card.querySelector(".bd");
   g.appendChild(card);
-  const pad=pts.length===1?3*86400000:0;
-  new Chart(card.querySelector("canvas"),{type:"line",
-    data:{datasets:[{data:pts,borderColor:ACCENT,backgroundColor:ACCENT+"22",fill:true,tension:.3,pointRadius:pts.length>25?0:3,pointBackgroundColor:ACCENT,borderWidth:2}]},
-    options:{responsive:true,maintainAspectRatio:false,animation:false,
-      plugins:{legend:{display:false},tooltip:{callbacks:{title:(i)=>fmtD(i[0].parsed.x),label:(i)=>i.parsed.y.toFixed(c.decimals)+" "+c.unit}}},
-      scales:{x:{type:"linear",min:first.x-pad,max:last.x+pad,grid:{display:false},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10},callback:(v)=>fmtD(v)}},
-              y:{grace:"10%",grid:{color:"#1d232b"},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10}},title:{display:true,text:c.unit,color:"#6b7683",font:{size:10}}}}}});
+  let chart=null;
+  const show=(i)=>{
+    const m=tabs[i];
+    if(chart){chart.destroy();chart=null;}
+    [...tabsEl.children].forEach((b,j)=>b.classList.toggle("on",j===i));
+    if(!m.points.length){bd.innerHTML='<div class="u"></div><div class="none">No entries yet. Add this value in Notion and it will appear here.</div>';bd.querySelector(".u").textContent="Unit: "+m.unit;return;}
+    const pts=m.points.map(([d,v])=>({x:Date.parse(d),y:v}));
+    const last=pts[pts.length-1],first=pts[0];
+    const diff=last.y-first.y;
+    bd.innerHTML='<div class="top"><div class="u"></div><div><div class="big"><span></span><small></small></div><div class="d"></div></div></div><div class="note"></div><div class="cv"><canvas></canvas></div>';
+    bd.querySelector(".u").textContent="Unit: "+m.unit+" · "+pts.length+" entr"+(pts.length===1?"y":"ies");
+    bd.querySelector(".big span").textContent=last.y.toFixed(m.decimals);
+    bd.querySelector("small").textContent=m.unit;
+    bd.querySelector(".d").textContent=pts.length>1?((diff>=0?"+":"")+diff.toFixed(m.decimals)+" "+m.unit+" since "+fmtD(first.x)):"First entry "+fmtD(first.x);
+    bd.querySelector(".note").textContent=m.note||"";
+    const pad=pts.length===1?3*86400000:0;
+    chart=new Chart(bd.querySelector("canvas"),{type:"line",
+      data:{datasets:[{data:pts,borderColor:ACCENT,backgroundColor:ACCENT+"22",fill:true,tension:.3,pointRadius:pts.length>25?0:3,pointBackgroundColor:ACCENT,borderWidth:2}]},
+      options:{responsive:true,maintainAspectRatio:false,animation:false,
+        plugins:{legend:{display:false},tooltip:{callbacks:{title:(i)=>fmtD(i[0].parsed.x),label:(i)=>i.parsed.y.toFixed(m.decimals)+" "+m.unit}}},
+        scales:{x:{type:"linear",min:first.x-pad,max:last.x+pad,grid:{display:false},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10},callback:(v)=>fmtD(v)}},
+                y:{grace:"10%",grid:{color:"#1d232b"},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10}},title:{display:true,text:m.unit,color:"#6b7683",font:{size:10}}}}}});
+  };
+  if(tabs.length>1)tabs.forEach((m,i)=>{const b=document.createElement("button");b.textContent=m.label;b.onclick=()=>show(i);tabsEl.appendChild(b);});
+  show(0);
 }
 </script></body></html>`;
 }
@@ -329,7 +347,7 @@ async function main() {
   };
   // remove charts with no data
   // Body sections always show every card (empty ones say "No entries yet"); test sections only show tests you have logged.
-  for (const k of Object.keys(byId)) if (k !== "body-composition" && k !== "body-measurements") byId[k] = byId[k].filter((c) => c.points.length);
+  for (const k of Object.keys(byId)) if (k !== "body-composition" && k !== "body-measurements") byId[k] = byId[k].filter((c) => c.tabs || c.points.length);
 
   const secret = process.env.SECRET_FOLDER || config.secretFolder;
   if (!SAMPLE && (!/^[A-Za-z0-9_-]{12,}$/.test(secret) || secret.startsWith("REPLACE"))) {
