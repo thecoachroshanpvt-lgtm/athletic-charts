@@ -1,0 +1,17 @@
+{
+  "_help": "Leave 'secretFolder' as is. Your real secret folder name is stored in the GitHub secret SECRET_FOLDER (see SETUP.md), so it is never visible in this public file.",
+  "secretFolder": "REPLACE-ME-WITH-RANDOM-TEXT",
+
+  "_help2": "Test sorting. Each performance test is placed in the first section whose keywords appear in the test name. Anything unmatched falls back to its Type (Weighted=Strength, Cardio=Endurance, Bodyweight=Endurance, Isometric=Endurance). Add your own words freely.",
+  "sections": {
+    "strength": { "keywords": ["squat", "deadlift", "bench", "press", "row", "1rm", "pull up", "pull-up", "pullup", "chin up", "chin-up", "dip", "curl", "lunge", "hip thrust"] },
+    "power": { "keywords": ["jump", "sprint", "throw", "clean", "snatch", "jerk", "broad", "vertical", "swing", "plyo", "bound", "slam"] },
+    "mobility": { "keywords": ["mobility", "rom", "ankle", "dorsiflexion", "thoracic", "overhead reach", "deep squat hold", "shoulder flex", "hip internal", "hip external"] },
+    "flexibility": { "keywords": ["flexib", "sit and reach", "sit-and-reach", "split", "toe touch", "stretch", "hamstring"] },
+    "movement": { "keywords": ["handstand", "l-sit", "l sit", "muscle up", "muscle-up", "pistol", "planche", "lever", "bridge", "skill", "crow", "headstand", "cartwheel", "flow", "portal"] },
+    "endurance": { "keywords": ["run", "row erg", "bike", "cycle", "swim", "cooper", "beep", "vo2", "plank", "push up", "push-up", "pushup", "sit up", "sit-up", "situp", "walk", "hike", "ski"] }
+  },
+
+  "_help3": "Order in which sections are checked (first match wins).",
+  "sectionOrder": ["movement", "mobility", "flexibility", "power", "strength", "endurance"]
+}
