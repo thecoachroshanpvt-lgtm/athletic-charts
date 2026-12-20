@@ -40,6 +40,7 @@ const SAMPLE = process.argv.includes("--sample");
 const TOKEN = process.env.NOTION_TOKEN;
 // The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
 const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
+const POSTURE_DB = process.env.NOTION_POSTURE_DB || "43cd769fcf23810cb032cfcdf0560a89";
 const IDS = {
   bca: process.env.NOTION_BCA_DB,
   meas: process.env.NOTION_MEASUREMENTS_DB,
@@ -137,6 +138,28 @@ function heartCharts(heart) {
   for (const r of heart) for (const k of Object.keys(r.v)) names.add(k);
   return [...names].map((k) => ({ title: cleanLabel(k), unit: unitOf(k), points: seriesFrom(heart, k), decimals: 1, keep: true }));
 }
+function readPosture(rows) {
+  return rows.map((r) => ({
+    issue: textOf(r.properties["Region"]),
+    date: dateOf(r.properties["Date"]),
+    status: r.properties["Status"]?.select?.name ?? "",
+    pct: num(r.properties["Improvement (%)"]),
+  })).filter((r) => r.issue && r.date && typeof r.pct === "number");
+}
+// One card per issue: improvement % over time (0-100). Notes are never published.
+function postureCharts(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.issue.toLowerCase();
+    if (!groups.has(k)) groups.set(k, { name: r.issue, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  return [...groups.values()].map(({ name, rows }) => {
+    const latest = [...rows].sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+    const points = seriesFrom(rows.map((r) => ({ date: r.date, v: { x: r.pct } })), "x");
+    return { title: name, unit: "% improved", points, decimals: 0, range: [0, 100], note: latest.status ? "Latest status: " + latest.status : "", keep: true };
+  });
+}
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -180,7 +203,9 @@ function sampleData() {
   }
   const heart = [];
   for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
-  return { body, meas, perf, heart };
+  const posture = [];
+  for (let i = 0; i < 6; i++) { posture.push({ issue: "Neck - forward head", date: days(i * 14), status: i > 4 ? "Solved" : "On process", pct: 10 + i * 16 }); posture.push({ issue: "Shoulders - rounded shoulders", date: days(i * 14), status: "On process", pct: 5 + i * 9 }); }
+  return { body, meas, perf, heart, posture };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -360,7 +385,7 @@ for(const c of CHARTS){
       options:{responsive:true,maintainAspectRatio:false,animation:false,
         plugins:{legend:{display:false},tooltip:{callbacks:{title:(i)=>fmtD(i[0].parsed.x),label:(i)=>i.parsed.y.toFixed(m.decimals)+" "+m.unit}}},
         scales:{x:{type:"linear",min:first.x-pad,max:last.x+pad,grid:{display:false},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10},callback:(v)=>fmtD(v)}},
-                y:{grace:"10%",grid:{color:"#1d232b"},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10}},title:{display:true,text:m.unit,color:"#6b7683",font:{size:10}}}}}});
+                y:{...(m.range?{min:m.range[0],max:m.range[1]}:{grace:"10%"}),grid:{color:"#1d232b"},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10}},title:{display:true,text:m.unit,color:"#6b7683",font:{size:10}}}}}});
   };
   if(tabs.length>1)tabs.forEach((m,i)=>{const b=document.createElement("button");b.textContent=m.label;b.onclick=()=>show(i);tabsEl.appendChild(b);});
   show(0);
@@ -378,13 +403,15 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [];
-  if (SAMPLE) ({ body, meas, perf, heart } = sampleData());
+  let body, meas, perf, heart = [], posture = [];
+  if (SAMPLE) ({ body, meas, perf, heart, posture } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
+    try { posture = readPosture(await fetchAllRows(POSTURE_DB)); }
+    catch (e) { console.warn("Posture tracker table not readable (is it shared with the integration?):", e.message); }
   }
   const ps = perfCharts(perf, body);
   const byId = {
@@ -392,6 +419,7 @@ async function main() {
     "body-measurements": measCharts(body, meas),
     ...ps,
   };
+  byId.posture = [...postureCharts(posture), ...ps.posture];
   byId.cardiovascular = [...heartCharts(heart), ...ps.cardiovascular];
 
   // remove charts with no data
