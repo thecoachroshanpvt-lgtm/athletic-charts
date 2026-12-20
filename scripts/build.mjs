@@ -41,6 +41,8 @@ const TOKEN = process.env.NOTION_TOKEN;
 // The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
 const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
 const POSTURE_DB = process.env.NOTION_POSTURE_DB || "43cd769fcf23810cb032cfcdf0560a89";
+const SKILL_DB = process.env.NOTION_SKILL_DB || "43cd769fcf23813e9d6ae17bcee2cc5a";
+const SCREEN_DB = process.env.NOTION_SCREEN_DB || "43cd769fcf23819486cbf5c35d1a4213";
 const CORE_DB = process.env.NOTION_CORE_DB || "43cd769fcf23815380bbd40417b13980";
 const MCGILL_DB = process.env.NOTION_MCGILL_DB || "43cd769fcf238126aea9fa6a4c7246a0";
 const BALANCE_DB = process.env.NOTION_BALANCE_DB || "43cd769fcf2381d1bbf2ee43a5571d2b";
@@ -222,6 +224,37 @@ function mcgillCard(rows) {
     ],
   }];
 }
+const SCREEN = [
+  ["Deep squat", "Deep squat", null],
+  ["Hurdle step", "Hurdle step L", "Hurdle step R"],
+  ["In-line lunge", "In-line lunge L", "In-line lunge R"],
+  ["Shoulder mobility", "Shoulder mobility L", "Shoulder mobility R"],
+  ["Straight-leg raise", "Straight-leg raise L", "Straight-leg raise R"],
+  ["Trunk stability push-up", "Trunk stability push-up", null],
+  ["Rotary stability", "Rotary stability L", "Rotary stability R"],
+];
+function readScreen(rows) {
+  return rows.map((r) => {
+    const o = { date: dateOf(r.properties["Date"]) };
+    for (const [, a, b] of SCREEN) { o[a] = num(r.properties[a]); if (b) o[b] = num(r.properties[b]); }
+    return o;
+  }).filter((r) => r.date && SCREEN.some(([, a, b]) => isN(r[a]) || (b && isN(r[b]))));
+}
+// One card with tab buttons: total out of 21 (the lower side of each pair counts), then each pattern 0-3.
+function screenCard(rows) {
+  if (!rows.length) return [];
+  const ser = (fn) => seriesFrom(rows.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => isN(r.v.x)), "x");
+  const pat = ([, a, b], r) => (b ? (isN(r[a]) && isN(r[b]) ? Math.min(r[a], r[b]) : null) : isN(r[a]) ? r[a] : null);
+  const total = (r) => { const v = SCREEN.map((p) => pat(p, r)); return v.every(isN) ? v.reduce((x, y) => x + y, 0) : null; };
+  const tabs = [{ label: "Total", unit: "points", decimals: 0, range: [0, 21], points: ser(total), note: "Total out of 21 (lower side of each pair). Higher is better" }];
+  for (const p of SCREEN) {
+    const [name, a, b] = p;
+    const t = { label: name, unit: "score 0-3", decimals: 0, range: [0, 3], points: ser((r) => r[a]), note: "Score 0-3: higher is better" };
+    if (b) { t.label1 = "Left"; t.extra = [{ label: "Right", points: ser((r) => r[b]) }]; }
+    tabs.push(t);
+  }
+  return [{ title: "Movement screen", keep: true, tabs }];
+}
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -267,6 +300,12 @@ function sampleData() {
   for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
   const posture = [];
   for (let i = 0; i < 6; i++) { posture.push({ issue: "Neck - forward head", date: days(i * 14), status: i > 4 ? "Solved" : "On process", pct: 10 + i * 16 }); posture.push({ issue: "Shoulders - rounded shoulders", date: days(i * 14), status: "On process", pct: 5 + i * 9 }); }
+  const skill = [], screen = [];
+  for (let i = 0; i < 6; i++) {
+    skill.push({ test: "Handstand hold", date: days(i * 14), unit: "sec", left: 5 + i * 4, right: undefined });
+    skill.push({ test: "Pistol squat", date: days(i * 14), unit: "reps", left: i, right: Math.max(0, i - 1) });
+    screen.push({ date: days(i * 14), "Deep squat": Math.min(3, 1 + (i > 2 ? 1 : 0)), "Hurdle step L": 2, "Hurdle step R": i > 3 ? 2 : 1, "In-line lunge L": 2, "In-line lunge R": 2, "Shoulder mobility L": 2, "Shoulder mobility R": i > 1 ? 2 : 1, "Straight-leg raise L": 2, "Straight-leg raise R": 2, "Trunk stability push-up": i > 4 ? 3 : 2, "Rotary stability L": 2, "Rotary stability R": 2 });
+  }
   const core = [], mcgill = [];
   for (let i = 0; i < 6; i++) {
     core.push({ test: "Plank", date: days(i * 14), unit: "sec", left: 60 + i * 12, right: undefined });
@@ -284,7 +323,7 @@ function sampleData() {
     mobility.push({ test: "Wide sit", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: undefined });
     mobility.push({ test: "Hip internal rotation", date: days(i * 14), unit: "degrees", left: 30 + i * 3, right: 26 + i * 4 });
   }
-  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill };
+  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -484,13 +523,17 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [];
-  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill } = sampleData());
+  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [];
+  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
+    try { skill = readMobility(await fetchAllRows(SKILL_DB)); }
+    catch (e) { console.warn("Skill tracker table not readable (is it shared with the integration?):", e.message); }
+    try { screen = readScreen(await fetchAllRows(SCREEN_DB)); }
+    catch (e) { console.warn("Movement screen table not readable (is it shared with the integration?):", e.message); }
     try { core = readMobility(await fetchAllRows(CORE_DB)); }
     catch (e) { console.warn("Core tracker table not readable (is it shared with the integration?):", e.message); }
     try { mcgill = readMcgill(await fetchAllRows(MCGILL_DB)); }
@@ -508,6 +551,7 @@ async function main() {
     "body-measurements": measCharts(body, meas),
     ...ps,
   };
+  byId["movement-skills"] = [...screenCard(screen), ...mobilityCharts(skill), ...ps["movement-skills"]];
   byId.core = [...mcgillCard(mcgill), ...mobilityCharts(core), ...ps.core];
   byId.balance = [...mobilityCharts(balance), ...ps.balance];
   byId["flexibility-mobility"] = [...mobilityCharts(mobility), ...ps["flexibility-mobility"]];
