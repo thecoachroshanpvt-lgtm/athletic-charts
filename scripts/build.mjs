@@ -513,6 +513,12 @@ function sidedCharts(rows, specs) {
   }).filter((c) => c.tabs.length);
 }
 const SCORE_TAB = { key: "score", label: "Score", unit: "score 0-5", decimals: 0, range: [0, 5], note: "Score 0-5: higher is better" };
+const SKILL_FIELDS = { hold: "Hold time (sec)", reps: "Reps", score: "Score (0-5)" };
+const SKILL_TABS = [
+  { key: "hold", label: "Hold time", unit: "sec", decimals: 0, note: "Higher is better" },
+  { key: "reps", label: "Reps", unit: "reps", decimals: 0, note: "Higher is better" },
+  SCORE_TAB,
+];
 const BALANCE_FIELDS = { hold: "Hold time (sec)", reach: "Reach distance (cm)", errors: "Errors", score: "Score (0-5)" };
 const BALANCE_TABS = [
   { key: "hold", label: "Hold time", unit: "sec", decimals: 0, note: "Higher is better" },
@@ -610,8 +616,9 @@ function sampleData() {
   }
   const skill = [], screen = [];
   for (let i = 0; i < 6; i++) {
-    skill.push({ test: "Handstand hold", date: days(i * 14), unit: "sec", left: 5 + i * 4, right: undefined });
-    skill.push({ test: "Pistol squat", date: days(i * 14), unit: "reps", left: i, right: Math.max(0, i - 1) });
+    skill.push({ test: "Handstand hold", date: days(i * 14), side: "both", hold: 5 + i * 4 });
+    skill.push({ test: "Pistol squat", date: days(i * 14), side: "left", reps: i });
+    skill.push({ test: "Pistol squat", date: days(i * 14), side: "right", reps: Math.max(0, i - 1) });
     screen.push({ date: days(i * 14), "Deep squat": Math.min(3, 1 + (i > 2 ? 1 : 0)), "Hurdle step L": 2, "Hurdle step R": i > 3 ? 2 : 1, "In-line lunge L": 2, "In-line lunge R": 2, "Shoulder mobility L": 2, "Shoulder mobility R": i > 1 ? 2 : 1, "Straight-leg raise L": 2, "Straight-leg raise R": 2, "Trunk stability push-up": i > 4 ? 3 : 2, "Rotary stability L": 2, "Rotary stability R": 2 });
   }
   const core = [], mcgill = [];
@@ -850,8 +857,11 @@ async function main() {
   let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
   if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power } = sampleData());
   else {
-    if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
-    [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
+    if (!TOKEN || !IDS.bca || !IDS.meas) throw new Error("Missing NOTION_TOKEN or one of the 2 database IDs (see SETUP.md).");
+    [body, meas] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas))];
+    // The old Performance tests table is no longer used. Read it only if its ID is still set, and never fail because of it.
+    perf = [];
+    if (IDS.perf) { try { perf = readPerf(await fetchAllRows(IDS.perf)); } catch (e) { console.warn("Old Performance tests table not readable, skipping:", e.message); } }
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
     try { power = readPower(await fetchAllRows(POWER_DB)); }
@@ -868,7 +878,7 @@ async function main() {
     catch (e) { console.warn("Conditioning workouts table not readable (is it shared with the integration?):", e.message); }
     try { hyrox = readHyrox(await fetchAllRows(HYROX_DB)); }
     catch (e) { console.warn("Hyrox table not readable (is it shared with the integration?):", e.message); }
-    try { skill = readMobility(await fetchAllRows(SKILL_DB)); }
+    try { skill = readSided(await fetchAllRows(SKILL_DB), SKILL_FIELDS); }
     catch (e) { console.warn("Skill tracker table not readable (is it shared with the integration?):", e.message); }
     try { screen = readScreen(await fetchAllRows(SCREEN_DB)); }
     catch (e) { console.warn("Movement screen table not readable (is it shared with the integration?):", e.message); }
@@ -889,24 +899,24 @@ async function main() {
     "body-measurements": measCharts(body, meas),
     ...ps,
   };
-  byId["movement-skills"] = [...screenCard(screen), ...mobilityCharts(skill), ...ps["movement-skills"]];
-  byId.power = [...powerCharts(power), ...ps.power];
-  byId.saq = [...saqCharts(saq), ...ps.saq];
-  byId["muscular-strength"] = [...strengthCharts(strength, body), ...ps["muscular-strength"]];
-  byId["muscular-endurance"] = [...enduranceCharts(endur), ...ps["muscular-endurance"]];
+  byId["movement-skills"] = [...screenCard(screen), ...sidedCharts(skill, SKILL_TABS)];
+  byId.power = [...powerCharts(power)];
+  byId.saq = [...saqCharts(saq)];
+  byId["muscular-strength"] = [...strengthCharts(strength, body)];
+  byId["muscular-endurance"] = [...enduranceCharts(endur)];
   byId["core-tracker"] = sidedCharts(core, CORE_TABS);
   byId["core-mcgill"] = mcgillCard(mcgill);
-  byId["movement-skill"] = mobilityCharts(skill);
+  byId["movement-skill"] = sidedCharts(skill, SKILL_TABS);
   byId["movement-screen"] = screenCard(screen);
   byId["cardio-heart"] = heartCharts(heart);
   byId["cardio-sessions"] = cardioCharts(cardio);
   byId["cardio-conditioning"] = condCharts(cond);
   byId["cardio-hyrox"] = hyroxCard(hyrox);
-  byId.core = [...mcgillCard(mcgill), ...sidedCharts(core, CORE_TABS), ...ps.core];
-  byId.balance = [...sidedCharts(balance, BALANCE_TABS), ...ps.balance];
-  byId["flexibility-mobility"] = [...sidedCharts(mobility, MOBILITY_TABS), ...ps["flexibility-mobility"]];
-  byId.posture = [...postureCharts(posture), ...ps.posture];
-  byId.cardiovascular = [...heartCharts(heart), ...cardioCharts(cardio), ...condCharts(cond), ...hyroxCard(hyrox), ...ps.cardiovascular];
+  byId.core = [...mcgillCard(mcgill), ...sidedCharts(core, CORE_TABS)];
+  byId.balance = [...sidedCharts(balance, BALANCE_TABS)];
+  byId["flexibility-mobility"] = [...sidedCharts(mobility, MOBILITY_TABS)];
+  byId.posture = [...postureCharts(posture)];
+  byId.cardiovascular = [...heartCharts(heart), ...cardioCharts(cardio), ...condCharts(cond), ...hyroxCard(hyrox)];
 
   // remove charts with no data
   // Body sections always show every card (empty ones say "No entries yet"); test sections only show tests you have logged.
