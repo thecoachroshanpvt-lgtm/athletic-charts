@@ -54,6 +54,8 @@ const CORE_DB = process.env.NOTION_CORE_DB || "43cd769fcf23815380bbd40417b13980"
 const MCGILL_DB = process.env.NOTION_MCGILL_DB || "43cd769fcf238126aea9fa6a4c7246a0";
 const BALANCE_DB = process.env.NOTION_BALANCE_DB || "43cd769fcf2381d1bbf2ee43a5571d2b";
 const MOBILITY_DB = process.env.NOTION_MOBILITY_DB || "43cd769fcf23816ab13dc120662ae60a";
+const NUTRITION_DB = process.env.NOTION_NUTRITION_DB || "435d769fcf2381afabd9edf0d8d29fe7";
+const TARGETS_DB = process.env.NOTION_TARGETS_DB || "43cd769fcf23813aac2fd8bba7c00b75";
 const IDS = {
   bca: process.env.NOTION_BCA_DB,
   meas: process.env.NOTION_MEASUREMENTS_DB,
@@ -750,6 +752,150 @@ function perfCharts(perf, body) {
   return sections;
 }
 
+// ---------- Nutrition (calories and macros) ----------
+// Reads the Nutrition Log (Total columns work out the food list maths in Notion) and Daily targets. Meal names and notes are never published.
+function readNutrition(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return { date: dateOf(p["Date"]), kcal: num(p["Total kcal"]) ?? num(p["Calories (kcal)"]), pro: num(p["Total protein (g)"]) ?? num(p["Protein (g)"]), carb: num(p["Total carbs (g)"]) ?? num(p["Carbs (g)"]), fat: num(p["Total fats (g)"]) ?? num(p["Fats (g)"]), water: num(p["Water (L)"]) };
+  }).filter((r) => r.date);
+}
+function readTargets(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return { from: dateOf(p["Starts on"]) || "0000-00-00", kcal: num(p["Calories (kcal)"]), pro: num(p["Protein (g)"]), carb: num(p["Carbs (g)"]), fat: num(p["Fats (g)"]), water: num(p["Water (L)"]) };
+  }).sort((a, b) => (a.from < b.from ? -1 : 1));
+}
+// One record per logged day: totals plus the target that was active on that day.
+function nutritionDays(rows, targets) {
+  const by = new Map();
+  for (const r of rows) {
+    const e = by.get(r.date) ?? { d: r.date, kcal: null, pro: null, carb: null, fat: null, water: null };
+    for (const k of ["kcal", "pro", "carb", "fat", "water"]) if (isN(r[k])) e[k] = (e[k] ?? 0) + r[k];
+    by.set(r.date, e);
+  }
+  const days = [...by.values()].sort((a, b) => (a.d < b.d ? -1 : 1));
+  for (const d of days) {
+    const t = [...targets].reverse().find((x) => x.from <= d.d) || {};
+    d.t = { kcal: t.kcal ?? null, pro: t.pro ?? null, carb: t.carb ?? null, fat: t.fat ?? null, water: t.water ?? null };
+    for (const k of ["kcal", "pro", "carb", "fat", "water"]) if (isN(d[k])) d[k] = Math.round(d[k] * 10) / 10;
+  }
+  return days;
+}
+function sampleNutrition() {
+  const rows = [], targets = [{ from: "2025-01-01", kcal: 2600, pro: 160, carb: 300, fat: 80, water: 3 }, { from: "2026-06-01", kcal: 2300, pro: 175, carb: 240, fat: 70, water: 3.5 }];
+  const start = Date.UTC(2025, 0, 1);
+  for (let i = 0; i < 700; i++) {
+    if (i % 9 === 4) continue;
+    const date = new Date(start + i * 86400000).toISOString().slice(0, 10);
+    const w = Math.sin(i / 6);
+    rows.push({ date, kcal: Math.round(2450 + w * 260 - (i > 500 ? 150 : 0)), pro: Math.round(165 + w * 15), carb: Math.round(275 + w * 40), fat: Math.round(75 + w * 8), water: Math.round((3 + w * 0.5) * 10) / 10 });
+  }
+  return { rows, targets };
+}
+
+function nutritionPage(sec, days, updated) {
+  const payload = JSON.stringify(days).replace(/</g, "\\u003c");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>${esc(sec.title)}</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0d10;color:#e8ecf1;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;padding:20px}
+header{display:flex;align-items:baseline;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+h1{font-size:15px;letter-spacing:.14em;text-transform:uppercase;margin:0;font-weight:700}
+.num{color:${sec.accent};font-weight:800}.upd{margin-left:auto;font-size:11px;color:#6b7683}
+.rng{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}.rng button{background:#171c22;color:#9aa5b1;border:1px solid #232b34;border-radius:999px;padding:7px 14px;font-size:12px;font-family:inherit}.rng button.on{background:${sec.accent};color:#0b0d10;border-color:${sec.accent};font-weight:700}
+.hint{font-size:11px;color:#6b7683;margin:-6px 0 14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.tile{background:#12161b;border:1px solid #1d232b;border-radius:12px;padding:12px}
+.tile .k{font-size:11px;color:#6b7683}.tile .v{font-size:22px;font-weight:800;margin-top:2px}.tile .v small{font-size:11px;color:#6b7683;font-weight:500;margin-left:3px}.tile .s{font-size:11px;color:#6b7683;margin-top:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{background:#12161b;border:1px solid #1d232b;border-radius:14px;padding:16px 16px 10px}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.t{font-size:13px;font-weight:600}.u{font-size:11px;color:#6b7683;margin-top:2px}
+.big{font-size:26px;font-weight:800;text-align:right;line-height:1}.big small{font-size:11px;color:#6b7683;font-weight:500;margin-left:3px}
+.d{font-size:11px;text-align:right;margin-top:4px;color:#6b7683}
+.cv{position:relative;height:170px;margin-top:10px}
+.empty{color:#6b7683;font-size:13px;border:1px dashed #2a323c;border-radius:14px;padding:28px;text-align:center}
+</style></head><body>
+<header><h1><span class="num">${String(sec.n).padStart(2, "0")}</span> &nbsp;${esc(sec.title)}</h1><span class="upd">Updated ${esc(updated)}</span></header>
+<div class="rng" id="rng"></div><div class="hint" id="hint"></div>
+<div class="tiles" id="tiles"></div>
+<div class="grid" id="g"></div>
+<script>
+const DAYS=${payload};const ACCENT=${JSON.stringify(sec.accent)};
+const METRICS=[
+ {k:"kcal",title:"Calories",unit:"kcal",dec:0,color:"#fbbf24",bar:true},
+ {k:"pro",title:"Protein",unit:"g",dec:0,color:"#f87171"},
+ {k:"carb",title:"Carbs",unit:"g",dec:0,color:"#60a5fa"},
+ {k:"fat",title:"Fats",unit:"g",dec:0,color:"#a3e635"},
+ {k:"water",title:"Water",unit:"L",dec:1,color:"#67e8f9"}];
+const RANGES=[["7 days",7],["30 days",30],["90 days",90],["1 year",365],["All",0]];
+const fmtD=(s)=>new Date(s+"T00:00:00Z").toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"2-digit",timeZone:"UTC"});
+const fmtM=(s)=>new Date(s+"T00:00:00Z").toLocaleDateString("en-GB",{month:"short",year:"2-digit",timeZone:"UTC"});
+const addDays=(s,n)=>new Date(Date.parse(s+"T00:00:00Z")+n*86400000).toISOString().slice(0,10);
+const weekStart=(s)=>{const d=new Date(s+"T00:00:00Z");const w=(d.getUTCDay()+6)%7;return addDays(s,-w);};
+const g=document.getElementById("g"),tiles=document.getElementById("tiles"),rngEl=document.getElementById("rng"),hint=document.getElementById("hint");
+let charts=[],sel=1;
+const avg=(a)=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+function bucketed(rows,mode){
+  if(mode==="day")return rows.map((r)=>({label:r.d,r:[r]}));
+  const m=new Map();
+  for(const r of rows){const key=mode==="week"?weekStart(r.d):r.d.slice(0,7)+"-01";if(!m.has(key))m.set(key,[]);m.get(key).push(r);}
+  return [...m].map(([label,r])=>({label,r}));
+}
+function render(){
+  charts.forEach((c)=>c.destroy());charts=[];g.innerHTML="";
+  [...rngEl.children].forEach((b,i)=>b.classList.toggle("on",i===sel));
+  if(!DAYS.length){g.outerHTML='<div class="empty">No meals logged yet. Add meals in Notion and they appear here after the next update.</div>';tiles.innerHTML="";return;}
+  const last=DAYS[DAYS.length-1].d,n=RANGES[sel][1];
+  const rows=n?DAYS.filter((r)=>r.d>addDays(last,-n)):DAYS;
+  const span=rows.length?(Date.parse(rows[rows.length-1].d)-Date.parse(rows[0].d))/86400000+1:0;
+  const mode=span<=100?"day":span<=400?"week":"month";
+  hint.textContent=(mode==="day"?"Each point is one day you logged.":mode==="week"?"Each point is the average of the days you logged that week.":"Each point is the average of the days you logged that month.")+" Dashed line = your target.";
+  // tiles: latest logged day and average of the chosen range
+  const L=DAYS[DAYS.length-1];
+  tiles.innerHTML="";
+  METRICS.forEach((m)=>{
+    const v=L[m.k],t=L.t[m.k],a=avg(rows.map((r)=>r[m.k]).filter((x)=>typeof x==="number"));
+    const el=document.createElement("div");el.className="tile";
+    el.innerHTML='<div class="k"></div><div class="v"><span></span><small></small></div><div class="s"></div>';
+    el.querySelector(".k").textContent=m.title+" · "+fmtD(L.d);
+    el.querySelector(".v span").textContent=typeof v==="number"?v.toFixed(m.dec):"-";
+    el.querySelector("small").textContent=m.unit+(t?" / "+t.toFixed(m.dec):"");
+    el.querySelector(".s").textContent=(a===null?"":"Average "+a.toFixed(m.dec)+" "+m.unit)+(t&&typeof v==="number"?" · "+(v>=t?"+":"")+(v-t).toFixed(m.dec)+" vs target":"");
+    tiles.appendChild(el);
+  });
+  const buckets=bucketed(rows,mode);
+  METRICS.forEach((m)=>{
+    const pts=buckets.map((b)=>({label:b.label,y:avg(b.r.map((r)=>r[m.k]).filter((x)=>typeof x==="number")),t:avg(b.r.map((r)=>r.t[m.k]).filter((x)=>typeof x==="number"))}));
+    const data=pts.filter((p)=>p.y!==null);
+    const card=document.createElement("div");card.className="card";
+    card.innerHTML='<div class="top"><div><div class="t"></div><div class="u"></div></div><div><div class="big"><span></span><small></small></div><div class="d"></div></div></div><div class="cv"><canvas></canvas></div>';
+    card.querySelector(".t").textContent=m.title;
+    g.appendChild(card);
+    if(!data.length){card.querySelector(".cv").outerHTML='<div class="empty" style="margin-top:12px">No '+m.title.toLowerCase()+' logged in this range.</div>';return;}
+    const av=avg(data.map((p)=>p.y));
+    card.querySelector(".u").textContent="Unit: "+m.unit+" · "+rows.length+" day"+(rows.length===1?"":"s")+" logged";
+    card.querySelector(".big span").textContent=av.toFixed(m.dec);card.querySelector("small").textContent=m.unit+" avg";
+    const tAvg=avg(pts.map((p)=>p.t).filter((x)=>x!==null));
+    card.querySelector(".d").textContent=tAvg?"Target "+tAvg.toFixed(m.dec)+" "+m.unit:"No target set";
+    const labelFmt=(l)=>mode==="month"?fmtM(l):fmtD(l);
+    const ds=[{type:m.bar?"bar":"line",label:m.title,data:pts.map((p)=>p.y),borderColor:m.color,backgroundColor:m.bar?m.color+"aa":m.color+"22",fill:!m.bar,tension:.3,pointRadius:pts.length>40?0:3,borderWidth:2,spanGaps:true,order:2}];
+    if(tAvg)ds.push({type:"line",label:"Target",data:pts.map((p)=>p.t),borderColor:"#e8ecf1",borderDash:[5,4],pointRadius:0,borderWidth:1.5,spanGaps:true,order:1});
+    charts.push(new Chart(card.querySelector("canvas"),{data:{labels:pts.map((p)=>p.label),datasets:ds},
+      options:{responsive:true,maintainAspectRatio:false,animation:false,
+        plugins:{legend:{display:!!tAvg,labels:{color:"#9aa5b1",boxWidth:12,font:{size:10}}},tooltip:{callbacks:{title:(i)=>(mode==="week"?"Week of ":"")+labelFmt(pts[i[0].dataIndex].label),label:(i)=>i.dataset.label+": "+(i.parsed.y===null?"-":i.parsed.y.toFixed(m.dec))+" "+m.unit}}},
+        scales:{x:{grid:{display:false},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10},callback:function(v){return labelFmt(this.getLabelForValue(v));}}},
+                y:{beginAtZero:!!m.bar,grace:"10%",grid:{color:"#1d232b"},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10}},title:{display:true,text:m.unit,color:"#6b7683",font:{size:10}}}}}}));
+  });
+}
+RANGES.forEach(([label],i)=>{const b=document.createElement("button");b.textContent=label;b.onclick=()=>{sel=i;render();};rngEl.appendChild(b);});
+render();
+</script></body></html>`;
+}
+
 // ---------- 5. HTML ----------
 const SECTIONS = [
   { id: "body-composition", n: 1, title: "BCA · Body Composition", accent: "#5eead4" },
@@ -772,6 +918,7 @@ const SECTIONS = [
   { id: "muscular-strength", n: 9, title: "Muscular Strength", accent: "#fb923c" },
   { id: "saq", n: 10, title: "SAQ · Speed, Agility, Quickness", accent: "#f0abfc" },
   { id: "power", n: 11, title: "Power", accent: "#facc15" },
+  { id: "nutrition", n: 12, title: "Nutrition · Calories and macros", accent: "#fbbf24" },
 ];
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -855,8 +1002,9 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
+  let nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
   if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power } = sampleData());
+  if (SAMPLE) { const sn = sampleNutrition(); nutriDays = nutritionDays(sn.rows, sn.targets); }
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas) throw new Error("Missing NOTION_TOKEN or one of the 2 database IDs (see SETUP.md).");
     [body, meas] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas))];
@@ -893,6 +1041,12 @@ async function main() {
     catch (e) { console.warn("Mobility tracker table not readable (is it shared with the integration?):", e.message); }
     try { posture = readPosture(await fetchAllRows(POSTURE_DB)); }
     catch (e) { console.warn("Posture tracker table not readable (is it shared with the integration?):", e.message); }
+    try {
+      const nRows = readNutrition(await fetchAllRows(NUTRITION_DB));
+      let tRows = [];
+      try { tRows = readTargets(await fetchAllRows(TARGETS_DB)); } catch (e) { console.warn("Daily targets table not readable (is it shared with the integration?):", e.message); }
+      nutriDays = nutritionDays(nRows, tRows);
+    } catch (e) { console.warn("Nutrition log not readable (is it shared with the integration?):", e.message); }
   }
   const ps = perfCharts(perf, body);
   const byId = {
@@ -935,7 +1089,7 @@ async function main() {
   writeFileSync(join(out, "robots.txt"), "User-agent: *\nDisallow: /\n");
   const updated = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
   writeFileSync(join(dir, "index.html"), indexPage(updated));
-  for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), page(s, byId[s.id], updated));
-  console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "));
+  for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : page(s, byId[s.id], updated));
+  console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "), `nutrition days=${nutriDays.length}`);
 }
 main().catch((e) => { console.error("BUILD FAILED:", e.message); process.exit(1); });
