@@ -8,7 +8,32 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const config = JSON.parse(readFileSync(join(ROOT, "config.json"), "utf8"));
+// Edit these word lists to change how a test name is sorted into a section (only used when the "Section" column in Notion is empty).
+const config = {
+  secretFolder: "REPLACE-ME",
+  sectionOrder: ["saq", "posture", "balance", "core", "movement-skills", "flexibility-mobility", "power", "muscular-strength", "muscular-endurance", "cardiovascular"],
+  sections: {
+    saq: { keywords: ["agility", "shuttle", "cone", "ladder", "t-test", "5-10-5", "reaction", "sprint", "saq", "change of direction", "illinois"] },
+    posture: { keywords: ["posture", "forward head", "kyphosis", "lordosis", "plumb", "scapular", "wall angel", "rounded shoulder", "pelvic tilt"] },
+    balance: { keywords: ["balance", "single leg stand", "single-leg stand", "y-balance", "star excursion", "bosu", "stork", "tandem"] },
+    core: { keywords: ["plank", "dead bug", "hollow", "side plank", "mcgill", "core", "bird dog", "pallof", "sorensen", "flexor endurance"] },
+    "movement-skills": { keywords: ["handstand", "l-sit", "l sit", "muscle up", "muscle-up", "pistol", "planche", "lever", "bridge", "skill", "crow", "headstand", "cartwheel", "flow", "movement", "portal"] },
+    "flexibility-mobility": { keywords: ["mobility", "rom", "ankle", "dorsiflexion", "thoracic", "overhead reach", "deep squat hold", "shoulder flex", "hip internal", "hip external", "flexib", "sit and reach", "sit-and-reach", "split", "toe touch", "stretch", "hamstring"] },
+    power: { keywords: ["jump", "throw", "clean", "snatch", "jerk", "broad", "vertical", "swing", "plyo", "bound", "slam", "power"] },
+    "muscular-strength": { keywords: ["squat", "deadlift", "bench", "press", "row", "1rm", "pull up", "pull-up", "pullup", "chin up", "chin-up", "dip", "curl", "lunge", "hip thrust", "strength"] },
+    "muscular-endurance": { keywords: ["push up", "push-up", "pushup", "sit up", "sit-up", "situp", "curl up", "max reps", "rep max", "endurance"] },
+    cardiovascular: { keywords: ["run", "row erg", "bike", "cycle", "swim", "cooper", "beep", "vo2", "walk", "hike", "ski", "step test", "rockport", "cardio", "rower"] },
+  },
+};
+// Names of the Notion "Section" options -> section pages
+const SECTION_LABELS = {
+  "posture": "posture", "flexibility & mobility": "flexibility-mobility", "balance": "balance",
+  "core endurance & stability": "core", "movement & skills": "movement-skills", "cardiovascular": "cardiovascular",
+  "muscular endurance": "muscular-endurance", "muscular strength": "muscular-strength", "saq": "saq", "power": "power",
+  // old names, kept so nothing breaks
+  "strength": "muscular-strength", "endurance": "muscular-endurance", "mobility": "flexibility-mobility", "flexibility": "flexibility-mobility", "movement": "movement-skills",
+};
+const FALLBACK_BY_TYPE = { Weighted: "muscular-strength", Cardio: "cardiovascular", Bodyweight: "muscular-endurance", Isometric: "core" };
 const SAMPLE = process.argv.includes("--sample");
 
 // ---------- 1. Notion access (read-only calls only) ----------
@@ -147,6 +172,10 @@ function sampleData() {
     perf.push({ test: "Plank hold", type: "Isometric", date: d, reps: null, kg: null, sec: 60 + i * 8, min: null, km: null, mi: null });
     perf.push({ test: "Sit and reach", type: "Bodyweight", date: d, reps: 22 + i * 0.5, kg: null, sec: null, min: null, km: null, mi: null });
     perf.push({ test: "Handstand hold", type: "Isometric", date: d, reps: null, kg: null, sec: 10 + i * 3, min: null, km: null, mi: null });
+    perf.push({ test: "Wall angel", type: "Bodyweight", date: d, reps: 8 + i * 0.3, kg: null, sec: null, min: null, km: null, mi: null });
+    perf.push({ test: "Single leg balance", type: "Isometric", date: d, reps: null, kg: null, sec: 20 + i * 2, min: null, km: null, mi: null });
+    perf.push({ test: "5-10-5 agility", type: "Isometric", date: d, reps: null, kg: null, sec: 5.6 - i * 0.05, min: null, km: null, mi: null });
+    perf.push({ test: "Push up", type: "Bodyweight", date: d, reps: 25 + i, kg: null, sec: null, min: null, km: null, mi: null });
     perf.push({ test: "Ankle mobility", type: "Bodyweight", date: d, reps: 9 + i * 0.2, kg: null, sec: null, min: null, km: null, mi: null });
   }
   const heart = [];
@@ -209,15 +238,14 @@ function measCharts(body, meas) {
   return list;
 }
 
-const SECTION_NAMES = { strength: "strength", power: "power", endurance: "endurance", mobility: "mobility", flexibility: "flexibility", movement: "movement" };
 function pickSection(testName, type, chosen) {
-  const c = SECTION_NAMES[(chosen || "").toLowerCase()];
+  const c = SECTION_LABELS[(chosen || "").trim().toLowerCase()];
   if (c) return c; // the "Section" column in Notion wins over keywords
   const n = testName.toLowerCase();
   for (const sec of config.sectionOrder) {
     if (config.sections[sec]?.keywords.some((w) => n.includes(w.toLowerCase()))) return sec;
   }
-  return type === "Weighted" ? "strength" : "endurance";
+  return FALLBACK_BY_TYPE[type] || "muscular-endurance";
 }
 
 function perfCharts(perf, body) {
@@ -229,7 +257,7 @@ function perfCharts(perf, body) {
     if (!groups.has(key)) groups.set(key, { name: r.test, rows: [] });
     groups.get(key).rows.push(r);
   }
-  const sections = { strength: [], power: [], endurance: [], mobility: [], flexibility: [], movement: [] };
+  const sections = Object.fromEntries(config.sectionOrder.map((k) => [k, []]));
   for (const { name, rows } of groups.values()) {
     const sec = pickSection(name, rows[0].type, rows.find((r) => r.section)?.section);
     const metrics = [];
@@ -257,13 +285,18 @@ function perfCharts(perf, body) {
 
 // ---------- 5. HTML ----------
 const SECTIONS = [
-  { id: "body-composition", n: 1, title: "Body Composition Analytics", accent: "#5eead4" },
-  { id: "body-measurements", n: 2, title: "Body Measurement Analytics", accent: "#7dd3fc" },
-  { id: "strength", n: 3, title: "Strength Analytics", accent: "#fb923c" },
-  { id: "power", n: 4, title: "Power Analytics", accent: "#facc15" },
-  { id: "endurance", n: 5, title: "Endurance Analytics", accent: "#f87171" },
-  { id: "mobility-flexibility", n: 6, title: "Mobility & Flexibility Analytics", accent: "#a78bfa" },
-  { id: "movement", n: 7, title: "Movement Performance Analytics", accent: "#4ade80" },
+  { id: "body-composition", n: 1, title: "BCA · Body Composition", accent: "#5eead4" },
+  { id: "body-measurements", n: 1, title: "BCA · Body Measurements", accent: "#7dd3fc" },
+  { id: "posture", n: 2, title: "Posture", accent: "#86efac" },
+  { id: "flexibility-mobility", n: 3, title: "Flexibility & Mobility", accent: "#a78bfa" },
+  { id: "balance", n: 4, title: "Balance", accent: "#67e8f9" },
+  { id: "core", n: 5, title: "Core Endurance & Stability", accent: "#fcd34d" },
+  { id: "movement-skills", n: 6, title: "Movement & Skills", accent: "#4ade80" },
+  { id: "cardiovascular", n: 7, title: "Cardiovascular", accent: "#f87171" },
+  { id: "muscular-endurance", n: 8, title: "Muscular Endurance", accent: "#fb7185" },
+  { id: "muscular-strength", n: 9, title: "Muscular Strength", accent: "#fb923c" },
+  { id: "saq", n: 10, title: "SAQ · Speed, Agility, Quickness", accent: "#f0abfc" },
+  { id: "power", n: 11, title: "Power", accent: "#facc15" },
 ];
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -357,12 +390,10 @@ async function main() {
   const byId = {
     "body-composition": bodyCharts(body),
     "body-measurements": measCharts(body, meas),
-    strength: ps.strength,
-    power: ps.power,
-    endurance: [...heartCharts(heart), ...ps.endurance],
-    "mobility-flexibility": [...ps.mobility, ...ps.flexibility],
-    movement: ps.movement,
+    ...ps,
   };
+  byId.cardiovascular = [...heartCharts(heart), ...ps.cardiovascular];
+
   // remove charts with no data
   // Body sections always show every card (empty ones say "No entries yet"); test sections only show tests you have logged.
   for (const k of Object.keys(byId)) if (k !== "body-composition" && k !== "body-measurements") byId[k] = byId[k].filter((c) => c.tabs || c.points.length || c.keep);
