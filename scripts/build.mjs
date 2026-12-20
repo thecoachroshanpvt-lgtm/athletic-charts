@@ -914,7 +914,7 @@ function readHabits(rows) {
     const date = dateOf(p["Date"]) || (r.created_time ? new Date(Date.parse(r.created_time) + UTC_OFFSET_H * 3600000).toISOString().slice(0, 10) : null);
     const checks = {};
     for (const h of HABIT_FIELDS) checks[h] = p[h]?.checkbox === true;
-    return { date, checks, sleep: num(p["Sleep (h)"]) };
+    return { date, checks, sleep: num(p["Sleep (h)"]), mood: num(p["Mood (1-5)"]), energy: num(p["Energy (1-5)"]) };
   }).filter((r) => r.date);
 }
 function streakStats(set, today) {
@@ -990,6 +990,82 @@ ${warn}
 <div class="f">Squares show the last 7 days, newest on the right. Streaks count up to ${today}. Updated ${updated}.</div></body></html>`;
 }
 
+// ---------- Daily check-in trackers (sleep, mood, energy) ----------
+const TRACKERS = [
+  { id: "sleep", n: 14, title: "Sleep", unit: "hours", key: "sleep", color: "#9a6dd7", min: 0, max: 12, step: 2, dec: 1, help: "Fill in Sleep (h) on today's card in Habits." },
+  { id: "mood", n: 15, title: "Mood", unit: "out of 5", key: "mood", color: "#ffdc49", min: 0, max: 5, step: 1, dec: 1, help: "Fill in Mood (1-5) on today's card in Habits." },
+  { id: "energy", n: 16, title: "Energy", unit: "out of 5", key: "energy", color: "#ffa344", min: 0, max: 5, step: 1, dec: 1, help: "Fill in Energy (1-5) on today's card in Habits." },
+];
+function trackerDays(habits, key) {
+  const by = new Map();
+  for (const r of habits) if (isN(r[key])) { const e = by.get(r.date) ?? []; e.push(r[key]); by.set(r.date, e); }
+  return [...by].map(([d, a]) => ({ d, v: Math.round((a.reduce((x, y) => x + y, 0) / a.length) * 10) / 10 })).sort((a, b) => (a.d < b.d ? -1 : 1));
+}
+function sampleHabits(today) {
+  const out = [];
+  for (let i = 150; i >= 0; i--) if (i % 6 !== 4) out.push({ date: dayAdd(today, -i), checks: {}, sleep: Math.round((7 + Math.sin(i / 5) * 1.2) * 10) / 10, mood: Math.max(1, Math.min(5, Math.round(3.5 + Math.sin(i / 7) * 1.4))), energy: Math.max(1, Math.min(5, Math.round(3.3 + Math.cos(i / 6) * 1.5))) });
+  return out;
+}
+function trackerPage(sec, days, updated) {
+  const t = sec.tracker;
+  const payload = JSON.stringify(days).replace(/</g, "\\u003c");
+  const cfg = JSON.stringify({ title: t.title, unit: t.unit, color: t.color, min: t.min, max: t.max, step: t.step, dec: t.dec, help: t.help }).replace(/</g, "\\u003c");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>${esc(sec.title)}</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+:root{--bg:#191919;--tx:rgba(255,255,255,.81);--mu:rgba(255,255,255,.46);--ln:rgba(255,255,255,.094);--btn:rgba(255,255,255,.08)}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--tx:#37352f;--mu:rgba(55,53,47,.55);--ln:rgba(55,53,47,.09);--btn:rgba(55,53,47,.07)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif;font-size:16px;line-height:1.5;padding:8px 6px;-webkit-font-smoothing:antialiased}
+.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--ln);padding-bottom:8px;margin-bottom:10px}
+.tiles{display:flex;gap:28px}.tiles b{display:block;font-size:22px;font-weight:600;color:${t.color};line-height:1.2}.tiles small{color:var(--mu);font-size:12px}
+.btns{display:flex;gap:6px}.btns button{font:inherit;font-size:13px;color:var(--tx);background:var(--btn);border:0;border-radius:6px;padding:4px 10px}
+.btns button.on{background:${t.color};color:#191919;font-weight:600}
+.box{position:relative;height:240px}
+.e{color:var(--mu);font-size:14px;padding:30px 4px}
+.f{color:var(--mu);font-size:12px;margin-top:8px}
+</style></head><body>
+<div class="top"><div class="tiles"><div><b id="a">-</b><small>latest</small></div><div><b id="b">-</b><small id="bl">average</small></div><div><b id="c">-</b><small>days logged</small></div></div><div class="btns" id="r"></div></div>
+<div class="box"><canvas id="cv"></canvas></div><div class="e" id="e" hidden></div>
+<div class="f">Dotted line is the 7-day average. Updated ${updated}.</div>
+<script>
+const D=${payload},C=${cfg};
+const RANGES=[["30 days",30],["90 days",90],["1 year",365],["All",0]];
+let sel=0,chart=null;
+const cs=getComputedStyle(document.documentElement);
+const iso=(d)=>d.toISOString().slice(0,10);
+const fmt=(s)=>{const d=new Date(s+"T00:00:00Z");return d.getUTCDate()+" "+d.toLocaleString("en",{month:"short",timeZone:"UTC"});};
+const avg=(a)=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+const roll=D.map((r,i)=>({d:r.d,v:avg(D.slice(Math.max(0,i-6),i+1).map((x)=>x.v))}));
+const rb=document.getElementById("r");
+RANGES.forEach(([l],i)=>{const b=document.createElement("button");b.textContent=l;b.onclick=()=>{sel=i;render();};rb.appendChild(b);});
+function render(){
+  [...rb.children].forEach((b,i)=>b.classList.toggle("on",i===sel));
+  const days=RANGES[sel][1],cut=days?iso(new Date(Date.now()-days*864e5)):"0000";
+  const rows=D.filter((r)=>r.d>=cut),rl=roll.filter((r)=>r.d>=cut);
+  document.getElementById("a").textContent=D.length?D[D.length-1].v.toFixed(C.dec):"-";
+  const av=avg(rows.map((r)=>r.v));
+  document.getElementById("b").textContent=av===null?"-":av.toFixed(C.dec);
+  document.getElementById("bl").textContent="average · "+RANGES[sel][0].toLowerCase();
+  document.getElementById("c").textContent=rows.length;
+  const empty=!rows.length;
+  document.getElementById("e").hidden=!empty;document.querySelector(".box").style.display=empty?"none":"block";
+  if(empty){document.getElementById("e").textContent="No entries in this range yet. "+C.help;if(chart){chart.destroy();chart=null;}return;}
+  const mu=cs.getPropertyValue("--mu").trim(),ln=cs.getPropertyValue("--ln").trim();
+  if(chart)chart.destroy();
+  chart=new Chart(document.getElementById("cv"),{type:"line",data:{labels:rows.map((r)=>r.d),datasets:[
+    {label:C.title,data:rows.map((r)=>r.v),borderColor:C.color,backgroundColor:C.color+"33",pointBackgroundColor:C.color,pointRadius:rows.length>60?0:3,borderWidth:2,tension:.3,fill:false,spanGaps:true},
+    ...(rows.length>7?[{label:"7-day average",data:rl.map((r)=>r.v),borderColor:mu,borderDash:[2,4],pointRadius:0,borderWidth:1.5,tension:.3,fill:false}]:[])]},
+    options:{responsive:true,maintainAspectRatio:false,animation:false,plugins:{legend:{display:false},tooltip:{callbacks:{title:(i)=>fmt(rows[i[0].dataIndex].d),label:(i)=>i.dataset.label+": "+i.parsed.y.toFixed(C.dec)+" "+C.unit}}},
+      scales:{x:{grid:{display:false},ticks:{maxTicksLimit:5,color:mu,font:{size:11},callback:function(v){return fmt(this.getLabelForValue(v));}}},
+        y:{min:C.min,max:C.max,grid:{color:ln},border:{display:false},ticks:{stepSize:C.step,color:mu,font:{size:11}}}}}});
+}
+render();
+</script></body></html>`;
+}
+
 // ---------- 5. HTML ----------
 const SECTIONS = [
   { id: "body-composition", n: 1, title: "BCA · Body Composition", accent: "#5eead4" },
@@ -1014,6 +1090,7 @@ const SECTIONS = [
   { id: "power", n: 11, title: "Power", accent: "#facc15" },
   { id: "nutrition", n: 12, title: "Nutrition · Calories and macros", accent: "#fbbf24" },
   { id: "streaks", n: 13, title: "Streaks · Habits, training, nutrition, recovery", accent: "#fb923c" },
+  ...TRACKERS.map((t) => ({ id: t.id, n: t.n, title: t.title + " · Daily check-in", accent: t.color, tracker: t })),
 ];
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1097,10 +1174,10 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let streaks = { left: [], right: [] }, nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
+  let habitRows = [], streaks = { left: [], right: [] }, nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
   if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power } = sampleData());
   const todayIso = new Date(Date.now() + UTC_OFFSET_H * 3600000).toISOString().slice(0, 10);
-  if (SAMPLE) { const sn = sampleNutrition(); nutriDays = nutritionDays(sn.rows, sn.targets); streaks = sampleStreaks(todayIso); }
+  if (SAMPLE) { const sn = sampleNutrition(); nutriDays = nutritionDays(sn.rows, sn.targets); streaks = sampleStreaks(todayIso); habitRows = sampleHabits(todayIso); }
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas) throw new Error("Missing NOTION_TOKEN or one of the 2 database IDs (see SETUP.md).");
     [body, meas] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas))];
@@ -1145,6 +1222,7 @@ async function main() {
     nutriDays = nutritionDays(nRows, tRows);
     try { sRows = readSessions(await fetchAllRows(SESSIONS_DB)); } catch (e) { miss.push("Daily sessions"); console.warn("Daily sessions table not readable (is it shared with the integration?):", e.message); }
     try { hRows = readHabits(await fetchAllRows(HABITS_DB)); } catch (e) { miss.push("Habits"); console.warn("Habits table not readable (is it shared with the integration?):", e.message); }
+    habitRows = hRows;
     streaks = buildStreaks(sRows, nRows, hRows, todayIso);
     streaks.missing = miss;
   }
@@ -1189,7 +1267,7 @@ async function main() {
   writeFileSync(join(out, "robots.txt"), "User-agent: *\nDisallow: /\n");
   const updated = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
   writeFileSync(join(dir, "index.html"), indexPage(updated));
-  for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : s.id === "streaks" ? streaksPage(s, streaks, todayIso, updated) : page(s, byId[s.id], updated));
+  for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : s.id === "streaks" ? streaksPage(s, streaks, todayIso, updated) : s.tracker ? trackerPage(s, trackerDays(habitRows, s.tracker.key), updated) : page(s, byId[s.id], updated));
   console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "), `nutrition days=${nutriDays.length}`);
 }
 main().catch((e) => { console.error("BUILD FAILED:", e.message); process.exit(1); });
