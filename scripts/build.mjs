@@ -13,6 +13,8 @@ const SAMPLE = process.argv.includes("--sample");
 
 // ---------- 1. Notion access (read-only calls only) ----------
 const TOKEN = process.env.NOTION_TOKEN;
+// The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
+const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
 const IDS = {
   bca: process.env.NOTION_BCA_DB,
   meas: process.env.NOTION_MEASUREMENTS_DB,
@@ -98,6 +100,18 @@ function readCirc(p) {
 function readMeas(rows) {
   return rows.map((r) => ({ date: dateOf(r.properties["Date"]), v: readCirc(r.properties) }));
 }
+function readHeart(rows) {
+  return rows.map((r) => {
+    const v = {};
+    for (const [name, prop] of Object.entries(r.properties)) if (prop?.type === "number") v[name] = num(prop);
+    return { date: dateOf(r.properties["Date"]), v };
+  });
+}
+function heartCharts(heart) {
+  const names = new Set();
+  for (const r of heart) for (const k of Object.keys(r.v)) names.add(k);
+  return [...names].map((k) => ({ title: cleanLabel(k), unit: unitOf(k), points: seriesFrom(heart, k), decimals: 1, keep: true }));
+}
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -135,7 +149,9 @@ function sampleData() {
     perf.push({ test: "Handstand hold", type: "Isometric", date: d, reps: null, kg: null, sec: 10 + i * 3, min: null, km: null, mi: null });
     perf.push({ test: "Ankle mobility", type: "Bodyweight", date: d, reps: 9 + i * 0.2, kg: null, sec: null, min: null, km: null, mi: null });
   }
-  return { body, meas, perf };
+  const heart = [];
+  for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
+  return { body, meas, perf, heart };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -329,11 +345,13 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf;
-  if (SAMPLE) ({ body, meas, perf } = sampleData());
+  let body, meas, perf, heart = [];
+  if (SAMPLE) ({ body, meas, perf, heart } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
+    try { heart = readHeart(await fetchAllRows(HEART_DB)); }
+    catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
   }
   const ps = perfCharts(perf, body);
   const byId = {
@@ -341,13 +359,13 @@ async function main() {
     "body-measurements": measCharts(body, meas),
     strength: ps.strength,
     power: ps.power,
-    endurance: ps.endurance,
+    endurance: [...heartCharts(heart), ...ps.endurance],
     "mobility-flexibility": [...ps.mobility, ...ps.flexibility],
     movement: ps.movement,
   };
   // remove charts with no data
   // Body sections always show every card (empty ones say "No entries yet"); test sections only show tests you have logged.
-  for (const k of Object.keys(byId)) if (k !== "body-composition" && k !== "body-measurements") byId[k] = byId[k].filter((c) => c.tabs || c.points.length);
+  for (const k of Object.keys(byId)) if (k !== "body-composition" && k !== "body-measurements") byId[k] = byId[k].filter((c) => c.tabs || c.points.length || c.keep);
 
   const secret = process.env.SECRET_FOLDER || config.secretFolder;
   if (!SAMPLE && (!/^[A-Za-z0-9_-]{12,}$/.test(secret) || secret.startsWith("REPLACE"))) {
