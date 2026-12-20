@@ -505,9 +505,17 @@ const SECTIONS = [
   { id: "posture", n: 2, title: "Posture", accent: "#86efac" },
   { id: "flexibility-mobility", n: 3, title: "Flexibility & Mobility", accent: "#a78bfa" },
   { id: "balance", n: 4, title: "Balance", accent: "#67e8f9" },
-  { id: "core", n: 5, title: "Core Endurance & Stability", accent: "#fcd34d" },
-  { id: "movement-skills", n: 6, title: "Movement & Skills", accent: "#4ade80" },
-  { id: "cardiovascular", n: 7, title: "Cardiovascular", accent: "#f87171" },
+  { id: "core", n: 5, title: "Core Endurance & Stability · all", accent: "#fcd34d" },
+  { id: "core-tracker", n: 5, title: "Core · Core tracker", accent: "#fcd34d" },
+  { id: "core-mcgill", n: 5, title: "Core · McGill torso endurance", accent: "#fcd34d" },
+  { id: "movement-skills", n: 6, title: "Movement & Skills · all", accent: "#4ade80" },
+  { id: "movement-skill", n: 6, title: "Movement · Skill tracker", accent: "#4ade80" },
+  { id: "movement-screen", n: 6, title: "Movement · Movement screen", accent: "#4ade80" },
+  { id: "cardiovascular", n: 7, title: "Cardiovascular · all", accent: "#f87171" },
+  { id: "cardio-heart", n: 7, title: "Cardio · Heart readings", accent: "#f87171" },
+  { id: "cardio-sessions", n: 7, title: "Cardio · Sessions and tests", accent: "#f87171" },
+  { id: "cardio-conditioning", n: 7, title: "Cardio · Conditioning workouts", accent: "#f87171" },
+  { id: "cardio-hyrox", n: 7, title: "Cardio · Hyrox", accent: "#f87171" },
   { id: "muscular-endurance", n: 8, title: "Muscular Endurance", accent: "#fb7185" },
   { id: "muscular-strength", n: 9, title: "Muscular Strength", accent: "#fb923c" },
   { id: "saq", n: 10, title: "SAQ · Speed, Agility, Quickness", accent: "#f0abfc" },
@@ -630,6 +638,14 @@ async function main() {
     ...ps,
   };
   byId["movement-skills"] = [...screenCard(screen), ...mobilityCharts(skill), ...ps["movement-skills"]];
+  byId["core-tracker"] = mobilityCharts(core);
+  byId["core-mcgill"] = mcgillCard(mcgill);
+  byId["movement-skill"] = mobilityCharts(skill);
+  byId["movement-screen"] = screenCard(screen);
+  byId["cardio-heart"] = heartCharts(heart);
+  byId["cardio-sessions"] = cardioCharts(cardio);
+  byId["cardio-conditioning"] = condCharts(cond);
+  byId["cardio-hyrox"] = hyroxCard(hyrox);
   byId.core = [...mcgillCard(mcgill), ...mobilityCharts(core), ...ps.core];
   byId.balance = [...mobilityCharts(balance), ...ps.balance];
   byId["flexibility-mobility"] = [...mobilityCharts(mobility), ...ps["flexibility-mobility"]];
