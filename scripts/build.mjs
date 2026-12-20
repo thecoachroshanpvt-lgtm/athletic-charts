@@ -477,6 +477,62 @@ function powerCharts(rows) {
     return { title: name, keep: true, tabs: tabs.filter((t) => t.points.length) };
   }).filter((c) => c.tabs.length);
 }
+// Generic table with a Side column (Both/Left/Right) and several optional number columns.
+function readSided(rows, fields) {
+  return rows.map((r) => {
+    const p = r.properties;
+    const o = { test: textOf(p["Test"]), date: dateOf(p["Date"]), side: (p["Side"]?.select?.name ?? "").toLowerCase() };
+    for (const [key, prop] of Object.entries(fields)) o[key] = num(p[prop]);
+    return o;
+  }).filter((r) => r.test && r.date && Object.keys(fields).some((k) => isN(r[k])));
+}
+// One card per test with tab buttons for what you filled. Side Left/Right rows become two lines on the same card. Notes are never published.
+function sidedCharts(rows, specs) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.test.toLowerCase();
+    if (!groups.has(k)) groups.set(k, { name: r.test, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  return [...groups.values()].map(({ name, rows }) => {
+    const ser = (list, fn) => seriesFrom(list.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => isN(r.v.x) && isFinite(r.v.x)), "x");
+    const left = rows.filter((r) => r.side === "left"), right = rows.filter((r) => r.side === "right");
+    const rest = rows.filter((r) => r.side !== "left" && r.side !== "right");
+    const sided = left.length && right.length;
+    const tabs = specs.map((sp) => {
+      const fn = (r) => (isN(r[sp.key]) ? r[sp.key] : null);
+      const t = { label: sp.label, unit: sp.unit, decimals: sp.decimals, note: sp.note };
+      if (sp.range) t.range = sp.range;
+      if (sided) {
+        t.points = ser(left, fn); t.label1 = "Left"; t.extra = [{ label: "Right", points: ser(right, fn) }];
+        if (!t.points.length || !t.extra[0].points.length) { t.points = ser(left.concat(right, rest), fn); delete t.extra; delete t.label1; }
+      } else t.points = ser(rows, fn);
+      return t;
+    });
+    return { title: name, keep: true, tabs: tabs.filter((t) => t.points.length) };
+  }).filter((c) => c.tabs.length);
+}
+const SCORE_TAB = { key: "score", label: "Score", unit: "score 0-5", decimals: 0, range: [0, 5], note: "Score 0-5: higher is better" };
+const BALANCE_FIELDS = { hold: "Hold time (sec)", reach: "Reach distance (cm)", errors: "Errors", score: "Score (0-5)" };
+const BALANCE_TABS = [
+  { key: "hold", label: "Hold time", unit: "sec", decimals: 0, note: "Higher is better" },
+  { key: "reach", label: "Reach distance", unit: "cm", decimals: 1, note: "Higher is better" },
+  { key: "errors", label: "Errors", unit: "count", decimals: 0, note: "Lower is better" },
+  SCORE_TAB,
+];
+const CORE_FIELDS = { hold: "Hold time (sec)", reps: "Reps", errors: "Errors", score: "Score (0-5)" };
+const CORE_TABS = [
+  { key: "hold", label: "Hold time", unit: "sec", decimals: 0, note: "Higher is better" },
+  { key: "reps", label: "Reps", unit: "reps", decimals: 0, note: "Higher is better" },
+  { key: "errors", label: "Errors", unit: "count", decimals: 0, note: "Lower is better" },
+  SCORE_TAB,
+];
+const MOBILITY_FIELDS = { angle: "Angle (degrees)", dist: "Distance (cm)", score: "Score (0-5)" };
+const MOBILITY_TABS = [
+  { key: "angle", label: "Angle", unit: "degrees", decimals: 0, note: "Higher usually means more range" },
+  { key: "dist", label: "Distance", unit: "cm", decimals: 1, note: "" },
+  SCORE_TAB,
+];
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -560,20 +616,28 @@ function sampleData() {
   }
   const core = [], mcgill = [];
   for (let i = 0; i < 6; i++) {
-    core.push({ test: "Plank", date: days(i * 14), unit: "sec", left: 60 + i * 12, right: undefined });
-    core.push({ test: "Side plank", date: days(i * 14), unit: "sec", left: 30 + i * 6, right: 24 + i * 7 });
+    core.push({ test: "Plank", date: days(i * 14), side: "both", hold: 60 + i * 12 });
+    core.push({ test: "Side plank", date: days(i * 14), side: "left", hold: 30 + i * 6 });
+    core.push({ test: "Side plank", date: days(i * 14), side: "right", hold: 24 + i * 7 });
+    core.push({ test: "Dead bug (control)", date: days(i * 14), side: "both", score: Math.min(5, 1 + i) });
     mcgill.push({ date: days(i * 14), flexor: 80 + i * 10, extensor: 100 + i * 12, right: 50 + i * 6, left: 45 + i * 7 });
   }
   const balance = [];
   for (let i = 0; i < 6; i++) {
-    balance.push({ test: "Single-leg stance (eyes open)", date: days(i * 14), unit: "sec", left: 20 + i * 5, right: 15 + i * 6 });
-    balance.push({ test: "Single-leg stance (eyes closed)", date: days(i * 14), unit: "sec", left: 4 + i * 2, right: 3 + i * 2 });
-    balance.push({ test: "Single-leg squat control", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: Math.min(5, i) });
+    balance.push({ test: "Single-leg stance (eyes open)", date: days(i * 14), side: "left", hold: 20 + i * 5 });
+    balance.push({ test: "Single-leg stance (eyes open)", date: days(i * 14), side: "right", hold: 15 + i * 6 });
+    balance.push({ test: "Single-leg stance (eyes closed)", date: days(i * 14), side: "left", hold: 4 + i * 2, errors: 6 - i });
+    balance.push({ test: "Single-leg stance (eyes closed)", date: days(i * 14), side: "right", hold: 3 + i * 2, errors: 7 - i });
+    balance.push({ test: "Y-balance front", date: days(i * 14), side: "left", reach: 60 + i });
+    balance.push({ test: "Y-balance front", date: days(i * 14), side: "right", reach: 58 + i });
+    balance.push({ test: "Tandem stance", date: days(i * 14), side: "both", hold: 30 + i * 5 });
   }
   const mobility = [];
   for (let i = 0; i < 5; i++) {
-    mobility.push({ test: "Wide sit", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: undefined });
-    mobility.push({ test: "Hip internal rotation", date: days(i * 14), unit: "degrees", left: 30 + i * 3, right: 26 + i * 4 });
+    mobility.push({ test: "Wide sit", date: days(i * 14), side: "both", score: Math.min(5, 1 + i) });
+    mobility.push({ test: "Hip internal rotation", date: days(i * 14), side: "left", angle: 30 + i * 3 });
+    mobility.push({ test: "Hip internal rotation", date: days(i * 14), side: "right", angle: 26 + i * 4 });
+    mobility.push({ test: "Sit and reach", date: days(i * 14), side: "both", dist: 12 + i });
   }
   return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power };
 }
@@ -808,13 +872,13 @@ async function main() {
     catch (e) { console.warn("Skill tracker table not readable (is it shared with the integration?):", e.message); }
     try { screen = readScreen(await fetchAllRows(SCREEN_DB)); }
     catch (e) { console.warn("Movement screen table not readable (is it shared with the integration?):", e.message); }
-    try { core = readMobility(await fetchAllRows(CORE_DB)); }
+    try { core = readSided(await fetchAllRows(CORE_DB), CORE_FIELDS); }
     catch (e) { console.warn("Core tracker table not readable (is it shared with the integration?):", e.message); }
     try { mcgill = readMcgill(await fetchAllRows(MCGILL_DB)); }
     catch (e) { console.warn("McGill table not readable (is it shared with the integration?):", e.message); }
-    try { balance = readMobility(await fetchAllRows(BALANCE_DB)); }
+    try { balance = readSided(await fetchAllRows(BALANCE_DB), BALANCE_FIELDS); }
     catch (e) { console.warn("Balance tracker table not readable (is it shared with the integration?):", e.message); }
-    try { mobility = readMobility(await fetchAllRows(MOBILITY_DB)); }
+    try { mobility = readSided(await fetchAllRows(MOBILITY_DB), MOBILITY_FIELDS); }
     catch (e) { console.warn("Mobility tracker table not readable (is it shared with the integration?):", e.message); }
     try { posture = readPosture(await fetchAllRows(POSTURE_DB)); }
     catch (e) { console.warn("Posture tracker table not readable (is it shared with the integration?):", e.message); }
@@ -830,7 +894,7 @@ async function main() {
   byId.saq = [...saqCharts(saq), ...ps.saq];
   byId["muscular-strength"] = [...strengthCharts(strength, body), ...ps["muscular-strength"]];
   byId["muscular-endurance"] = [...enduranceCharts(endur), ...ps["muscular-endurance"]];
-  byId["core-tracker"] = mobilityCharts(core);
+  byId["core-tracker"] = sidedCharts(core, CORE_TABS);
   byId["core-mcgill"] = mcgillCard(mcgill);
   byId["movement-skill"] = mobilityCharts(skill);
   byId["movement-screen"] = screenCard(screen);
@@ -838,9 +902,9 @@ async function main() {
   byId["cardio-sessions"] = cardioCharts(cardio);
   byId["cardio-conditioning"] = condCharts(cond);
   byId["cardio-hyrox"] = hyroxCard(hyrox);
-  byId.core = [...mcgillCard(mcgill), ...mobilityCharts(core), ...ps.core];
-  byId.balance = [...mobilityCharts(balance), ...ps.balance];
-  byId["flexibility-mobility"] = [...mobilityCharts(mobility), ...ps["flexibility-mobility"]];
+  byId.core = [...mcgillCard(mcgill), ...sidedCharts(core, CORE_TABS), ...ps.core];
+  byId.balance = [...sidedCharts(balance, BALANCE_TABS), ...ps.balance];
+  byId["flexibility-mobility"] = [...sidedCharts(mobility, MOBILITY_TABS), ...ps["flexibility-mobility"]];
   byId.posture = [...postureCharts(posture), ...ps.posture];
   byId.cardiovascular = [...heartCharts(heart), ...cardioCharts(cardio), ...condCharts(cond), ...hyroxCard(hyrox), ...ps.cardiovascular];
 
