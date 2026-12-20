@@ -41,6 +41,7 @@ const TOKEN = process.env.NOTION_TOKEN;
 // The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
 const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
 const POSTURE_DB = process.env.NOTION_POSTURE_DB || "43cd769fcf23810cb032cfcdf0560a89";
+const ENDURANCE_DB = process.env.NOTION_ENDURANCE_DB || "43cd769fcf23813b9105c2fb57484812";
 const CARDIO_DB = process.env.NOTION_CARDIO_DB || "43cd769fcf2381ad9bbeefc394b45e55";
 const COND_DB = process.env.NOTION_COND_DB || "43cd769fcf2381e5bd7bc5065a02c4a2";
 const HYROX_DB = process.env.NOTION_HYROX_DB || "43cd769fcf23812186fed80190635418";
@@ -319,6 +320,39 @@ function hyroxCard(rows) {
   for (const st of STATIONS) tabs.push({ label: st, unit: "min", decimals: 2, points: ser((r) => r[st]), note: "Lower is better" });
   return [{ title: "Hyrox", keep: true, tabs: tabs.filter((t) => t.points.length) }];
 }
+function readEndurance(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return { test: textOf(p["Test"]), date: dateOf(p["Date"]), unit: p["Unit"]?.select?.name ?? "", left: num(p["Left"]), right: num(p["Right"]), load: num(p["Load (kg)"]), limit: num(p["Time limit (sec)"]) };
+  }).filter((r) => r.test && r.date && (isN(r.left) || isN(r.right)));
+}
+// One card per test (and unit) with tab buttons: Result, Load, Volume (reps x load), Reps per minute. Notes are never published.
+function enduranceCharts(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.test.toLowerCase() + "|" + (r.unit || "").toLowerCase();
+    if (!groups.has(k)) groups.set(k, { name: r.test, unit: r.unit, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  const unitsPer = new Map();
+  for (const g of groups.values()) unitsPer.set(g.name.toLowerCase(), (unitsPer.get(g.name.toLowerCase()) || 0) + 1);
+  return [...groups.values()].map(({ name, unit, rows }) => {
+    const u = unit || "value";
+    const ser = (fn) => seriesFrom(rows.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => isN(r.v.x)), "x");
+    const total = (r) => (isN(r.left) || isN(r.right) ? (r.left || 0) + (r.right || 0) : null);
+    const left = ser((r) => r.left), right = ser((r) => r.right);
+    const result = { label: "Result", unit: u, decimals: 0, note: "Higher is better" };
+    if (left.length && right.length) { result.points = left; result.label1 = "Left"; result.extra = [{ label: "Right", points: right }]; }
+    else result.points = left.length ? left : right;
+    const tabs = [result,
+      { label: "Load", unit: "kg", decimals: 1, points: ser((r) => (isN(r.load) && r.load > 0 ? r.load : null)), note: "Extra weight added" }];
+    if (u === "reps") {
+      tabs.push({ label: "Volume", unit: "kg (reps x load)", decimals: 0, points: ser((r) => (isN(r.load) && r.load > 0 && total(r) !== null ? total(r) * r.load : null)), note: "Higher is better" });
+      tabs.push({ label: "Reps per min", unit: "reps/min", decimals: 1, points: ser((r) => (isN(r.limit) && r.limit > 0 && total(r) !== null ? total(r) / (r.limit / 60) : null)), note: "Reps divided by the time limit" });
+    }
+    return { title: unitsPer.get(name.toLowerCase()) > 1 ? name + " (" + u + ")" : name, keep: true, tabs: tabs.filter((t) => t.points.length) };
+  }).filter((c) => c.tabs.length);
+}
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -364,6 +398,14 @@ function sampleData() {
   for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
   const posture = [];
   for (let i = 0; i < 6; i++) { posture.push({ issue: "Neck - forward head", date: days(i * 14), status: i > 4 ? "Solved" : "On process", pct: 10 + i * 16 }); posture.push({ issue: "Shoulders - rounded shoulders", date: days(i * 14), status: "On process", pct: 5 + i * 9 }); }
+  const endur = [];
+  for (let i = 0; i < 6; i++) {
+    endur.push({ test: "Push-ups to failure", date: days(i * 14), unit: "reps", left: 25 + i * 3, right: undefined, load: undefined, limit: undefined });
+    endur.push({ test: "Bench press max reps", date: days(i * 14), unit: "reps", left: 12 + i, right: undefined, load: 60 + i * 2.5, limit: undefined });
+    endur.push({ test: "Curl-ups in 60 sec", date: days(i * 14), unit: "reps", left: 35 + i * 2, right: undefined, load: undefined, limit: 60 });
+    endur.push({ test: "Wall sit", date: days(i * 14), unit: "sec", left: 60 + i * 10, right: undefined, load: undefined, limit: undefined });
+    endur.push({ test: "Single-leg calf raises", date: days(i * 14), unit: "reps", left: 20 + i * 2, right: 18 + i * 3, load: undefined, limit: undefined });
+  }
   const cardio = [], cond = [], hyrox = [];
   for (let i = 0; i < 6; i++) {
     cardio.push({ activity: "Run", date: days(i * 14), km: 5 + i * 0.3, min: 32 - i * 0.6, avg: 160 - i, max: 180, rpe: 7 });
@@ -395,7 +437,7 @@ function sampleData() {
     mobility.push({ test: "Wide sit", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: undefined });
     mobility.push({ test: "Hip internal rotation", date: days(i * 14), unit: "degrees", left: 30 + i * 3, right: 26 + i * 4 });
   }
-  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox };
+  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -603,13 +645,15 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [];
-  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox } = sampleData());
+  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [];
+  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
+    try { endur = readEndurance(await fetchAllRows(ENDURANCE_DB)); }
+    catch (e) { console.warn("Endurance tracker table not readable (is it shared with the integration?):", e.message); }
     try { cardio = readCardio(await fetchAllRows(CARDIO_DB)); }
     catch (e) { console.warn("Cardio sessions table not readable (is it shared with the integration?):", e.message); }
     try { cond = readCond(await fetchAllRows(COND_DB)); }
@@ -638,6 +682,7 @@ async function main() {
     ...ps,
   };
   byId["movement-skills"] = [...screenCard(screen), ...mobilityCharts(skill), ...ps["movement-skills"]];
+  byId["muscular-endurance"] = [...enduranceCharts(endur), ...ps["muscular-endurance"]];
   byId["core-tracker"] = mobilityCharts(core);
   byId["core-mcgill"] = mcgillCard(mcgill);
   byId["movement-skill"] = mobilityCharts(skill);
