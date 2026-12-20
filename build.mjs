@@ -1,0 +1,337 @@
+// Athletic Charts builder
+// Reads your 3 Notion databases (READ-ONLY) and writes static chart pages into ./dist
+// Usage:  node scripts/build.mjs            (real data, needs NOTION_TOKEN + 3 DB ids)
+//         node scripts/build.mjs --sample   (fake data, no token needed - for testing)
+
+import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const config = JSON.parse(readFileSync(join(ROOT, "config.json"), "utf8"));
+const SAMPLE = process.argv.includes("--sample");
+
+// ---------- 1. Notion access (read-only calls only) ----------
+const TOKEN = process.env.NOTION_TOKEN;
+const IDS = {
+  bca: process.env.NOTION_BCA_DB,
+  meas: process.env.NOTION_MEASUREMENTS_DB,
+  perf: process.env.NOTION_PERFORMANCE_DB,
+};
+
+async function notion(path, { method = "GET", body, version = "2025-09-03" } = {}) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const res = await fetch((process.env.NOTION_API_BASE || "https://api.notion.com") + path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        "Notion-Version": version,
+        "Content-Type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 429 || res.status >= 500) {
+      const wait = Number(res.headers.get("retry-after") || 2 ** attempt);
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      continue;
+    }
+    if (!res.ok) throw new Error(`Notion ${res.status} on ${path}: ${(await res.text()).slice(0, 300)}`);
+    return res.json();
+  }
+  throw new Error("Notion kept rate-limiting or failing: " + path);
+}
+
+async function fetchAllRows(dbId) {
+  // New Notion API: database -> data source -> query. Falls back to the old route.
+  let rows = [];
+  let cursor;
+  let dsId = null;
+  try {
+    const db = await notion(`/v1/databases/${dbId}`);
+    dsId = db.data_sources?.[0]?.id ?? null;
+  } catch (e) {
+    console.warn("Could not read data source id, trying legacy route:", e.message);
+  }
+  do {
+    const body = { page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) };
+    const out = dsId
+      ? await notion(`/v1/data_sources/${dsId}/query`, { method: "POST", body })
+      : await notion(`/v1/databases/${dbId}/query`, { method: "POST", body, version: "2022-06-28" });
+    rows = rows.concat(out.results);
+    cursor = out.has_more ? out.next_cursor : undefined;
+  } while (cursor);
+  return rows;
+}
+
+const num = (p) => (p && typeof p.number === "number" ? p.number : p?.formula?.number ?? null);
+const dateOf = (p) => (p?.date?.start ? p.date.start.slice(0, 10) : null);
+const textOf = (p) => (p?.title ?? p?.rich_text ?? []).map((t) => t.plain_text).join("").trim();
+
+// ---------- 2. Turn Notion rows into plain numbers ----------
+function readBody(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return {
+      date: dateOf(p["Date"]),
+      v: {
+        "Body weight (kg)": num(p["Body weight (kg)"]),
+        "Body fat (%)": num(p["Body fat (%)"]),
+        "Body fat (kg)": num(p["Body fat (kg)"]),
+        "Muscle mass (kg)": num(p["Muscle mass (kg)"]),
+        "Skeletal muscle mass (kg)": num(p["Skeletal muscle mass (kg)"]),
+        "BMI": num(p["BMI"]),
+        "Visceral fat": num(p["Visceral fat"]),
+        ...readCirc(p),
+      },
+    };
+  });
+}
+const CIRC = ["Chest", "Shoulders", "Neck", "Waist", "Hips", "Right arm", "Left arm", "Right thigh", "Left thigh", "Right calf", "Left calf"];
+function readCirc(p) {
+  const o = {};
+  for (const name of Object.keys(p)) {
+    // any numeric property whose name ends in "(in)" or "(cm)" counts as a measurement
+    if (/\((in|cm)\)\s*$/i.test(name) && p[name]?.type === "number") o[name] = num(p[name]);
+  }
+  return o;
+}
+function readMeas(rows) {
+  return rows.map((r) => ({ date: dateOf(r.properties["Date"]), v: readCirc(r.properties) }));
+}
+function readPerf(rows) {
+  return rows
+    .map((r) => {
+      const p = r.properties;
+      return {
+        test: textOf(p["Test"]),
+        type: p["Type"]?.select?.name ?? "",
+        date: dateOf(p["Date"]),
+        reps: num(p["Reps"]),
+        kg: num(p["Weight (kg)"]),
+        sec: num(p["Time (sec)"]),
+        min: num(p["Duration (min)"]),
+        km: num(p["Distance (km)"]),
+        mi: num(p["Distance (miles)"]),
+      };
+    })
+    .filter((r) => r.test && r.date);
+}
+
+// ---------- 3. Sample data (for testing only) ----------
+function sampleData() {
+  const days = (n) => new Date(Date.UTC(2026, 8, 1) + n * 86400000).toISOString().slice(0, 10);
+  const body = [], meas = [], perf = [];
+  for (let i = 0; i < 12; i++) {
+    const d = days(i * 10);
+    body.push({ date: d, v: { "Body weight (kg)": 82 - i * 0.4, "Body fat (%)": 20 - i * 0.3, "Body fat (kg)": 16.4 - i * 0.3, "Muscle mass (kg)": 36 + i * 0.15, "Skeletal muscle mass (kg)": 33 + i * 0.12, BMI: 25.4 - i * 0.12, "Visceral fat": 8 - (i > 6 ? 1 : 0) } });
+    meas.push({ date: d, v: { "Chest (in)": 40 + i * 0.1, "Waist (in)": 34 - i * 0.25, "Hips (in)": 38, "Right arm (in)": 14 + i * 0.08, "Left arm (in)": 13.9 + i * 0.08, "Right thigh (in)": 23, "Left thigh (in)": 23, "Right calf (in)": 15, "Left calf (in)": 15 } });
+    perf.push({ test: "Back squat", type: "Weighted", date: d, reps: 5, kg: 80 + i * 2.5, sec: null, min: null, km: null, mi: null });
+    perf.push({ test: "Pull up", type: "Bodyweight", date: d, reps: 6 + Math.floor(i / 2), kg: null, sec: null, min: null, km: null, mi: null });
+    perf.push({ test: "Vertical jump", type: "Bodyweight", date: d, reps: 40 + i, kg: null, sec: null, min: null, km: null, mi: null });
+    perf.push({ test: "5 km run", type: "Cardio", date: d, reps: null, kg: null, sec: null, min: 32 - i * 0.3, km: 5, mi: null });
+    perf.push({ test: "Plank hold", type: "Isometric", date: d, reps: null, kg: null, sec: 60 + i * 8, min: null, km: null, mi: null });
+    perf.push({ test: "Sit and reach", type: "Bodyweight", date: d, reps: 22 + i * 0.5, kg: null, sec: null, min: null, km: null, mi: null });
+    perf.push({ test: "Handstand hold", type: "Isometric", date: d, reps: null, kg: null, sec: 10 + i * 3, min: null, km: null, mi: null });
+    perf.push({ test: "Ankle mobility", type: "Bodyweight", date: d, reps: 9 + i * 0.2, kg: null, sec: null, min: null, km: null, mi: null });
+  }
+  return { body, meas, perf };
+}
+
+// ---------- 4. Build charts (one chart = one measurement = one unit) ----------
+const sortPts = (a) => a.sort((x, y) => (x[0] < y[0] ? -1 : 1));
+
+function unitOf(label) {
+  const m = label.match(/\(([^)]+)\)\s*$/);
+  return m ? m[1] : "";
+}
+const cleanLabel = (label) => label.replace(/\s*\([^)]*\)\s*$/, "");
+
+function seriesFrom(records, key) {
+  // average duplicates on same date so the line stays clean
+  const byDate = new Map();
+  for (const r of records) {
+    const val = r.v[key];
+    if (r.date && typeof val === "number") {
+      const e = byDate.get(r.date) ?? [0, 0];
+      e[0] += val; e[1] += 1;
+      byDate.set(r.date, e);
+    }
+  }
+  return sortPts([...byDate].map(([d, [s, n]]) => [d, Math.round((s / n) * 100) / 100]));
+}
+
+function bodyCharts(body) {
+  const keys = ["Body weight (kg)", "Body fat (%)", "Body fat (kg)", "Muscle mass (kg)", "Skeletal muscle mass (kg)", "Visceral fat", "BMI"];
+  const unitFix = { "Visceral fat": "level", BMI: "kg/m²" };
+  return keys.map((k) => ({
+    title: cleanLabel(k),
+    unit: unitFix[k] ?? unitOf(k),
+    points: seriesFrom(body, k),
+    decimals: 1,
+  }));
+}
+
+function measCharts(body, meas) {
+  // Body Measurement DB wins; BCA DB fills any dates it lacks.
+  const names = new Set();
+  for (const r of [...body, ...meas]) for (const k of Object.keys(r.v)) if (/\((in|cm)\)\s*$/i.test(k)) names.add(k);
+  const order = (k) => { const i = CIRC.findIndex((c) => k.toLowerCase().startsWith(c.toLowerCase())); return i < 0 ? 99 : i; };
+  return [...names].sort((a, b) => order(a) - order(b) || a.localeCompare(b)).map((k) => {
+    const m = new Map(seriesFrom(body, k));
+    for (const [d, v] of seriesFrom(meas, k)) m.set(d, v);
+    return { title: cleanLabel(k), unit: unitOf(k), points: sortPts([...m]), decimals: 1 };
+  });
+}
+
+function pickSection(testName, type) {
+  const n = testName.toLowerCase();
+  for (const sec of config.sectionOrder) {
+    if (config.sections[sec]?.keywords.some((w) => n.includes(w.toLowerCase()))) return sec;
+  }
+  return type === "Weighted" ? "strength" : "endurance";
+}
+
+function perfCharts(perf, body) {
+  const bw = seriesFrom(body, "Body weight (kg)");
+  const bwOn = (d) => { let last = null; for (const [bd, v] of bw) { if (bd <= d) last = v; else break; } return last ?? (bw[0]?.[1] ?? null); };
+  const groups = new Map();
+  for (const r of perf) {
+    const key = r.test.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { name: r.test, rows: [] });
+    groups.get(key).rows.push(r);
+  }
+  const sections = { strength: [], power: [], endurance: [], mobility: [], flexibility: [], movement: [] };
+  for (const { name, rows } of groups.values()) {
+    const sec = pickSection(name, rows[0].type);
+    const add = (suffix, unit, fn, decimals = 1, note) => {
+      const recs = rows.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => typeof r.v.x === "number" && isFinite(r.v.x));
+      const points = seriesFrom(recs, "x");
+      if (points.length) sections[sec].push({ title: `${name} — ${suffix}`, unit, points, decimals, note });
+    };
+    add("Load", "kg", (r) => r.kg);
+    add("Reps", "reps", (r) => r.reps);
+    if (rows.some((r) => r.kg != null && r.reps != null)) {
+      add("Estimated 1RM", "kg", (r) => (r.kg != null && r.reps ? (r.reps === 1 ? r.kg : r.kg * (1 + r.reps / 30)) : null), 1, "Calculated (Epley formula) from your load and reps");
+      add("Relative strength", "× body weight", (r) => { const w = bwOn(r.date); return r.kg != null && r.reps && w ? (r.reps === 1 ? r.kg : r.kg * (1 + r.reps / 30)) / w : null; }, 2, "Estimated 1RM ÷ your body weight at that date");
+      add("Volume load", "kg × reps", (r) => (r.kg != null && r.reps != null ? r.kg * r.reps : null), 0, "Weight × reps (hypertrophy-related)");
+    }
+    add("Hold time", "sec", (r) => r.sec);
+    add("Distance", "km", (r) => r.km, 2);
+    add("Distance", "miles", (r) => r.mi, 2);
+    add("Duration", "min", (r) => r.min);
+    if (rows.some((r) => r.km && r.min)) add("Pace", "min/km", (r) => (r.km && r.min ? r.min / r.km : null), 2, "Duration ÷ distance (lower is faster)");
+  }
+  return sections;
+}
+
+// ---------- 5. HTML ----------
+const SECTIONS = [
+  { id: "body-composition", n: 1, title: "Body Composition Analytics", accent: "#5eead4" },
+  { id: "body-measurements", n: 2, title: "Body Measurement Analytics", accent: "#7dd3fc" },
+  { id: "strength", n: 3, title: "Strength Analytics", accent: "#fb923c" },
+  { id: "power", n: 4, title: "Power Analytics", accent: "#facc15" },
+  { id: "endurance", n: 5, title: "Endurance Analytics", accent: "#f87171" },
+  { id: "mobility-flexibility", n: 6, title: "Mobility & Flexibility Analytics", accent: "#a78bfa" },
+  { id: "movement", n: 7, title: "Movement Performance Analytics", accent: "#4ade80" },
+];
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function page(sec, charts, updated) {
+  const payload = JSON.stringify(charts).replace(/</g, "\\u003c");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>${esc(sec.title)}</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0d10;color:#e8ecf1;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;padding:20px}
+header{display:flex;align-items:baseline;gap:12px;margin-bottom:18px;flex-wrap:wrap}
+h1{font-size:15px;letter-spacing:.14em;text-transform:uppercase;margin:0;font-weight:700}
+.num{color:${sec.accent};font-weight:800}.upd{margin-left:auto;font-size:11px;color:#6b7683}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{background:#12161b;border:1px solid #1d232b;border-radius:14px;padding:16px 16px 10px}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.t{font-size:13px;font-weight:600}.u{font-size:11px;color:#6b7683;margin-top:2px}
+.big{font-size:26px;font-weight:800;text-align:right;line-height:1}.big small{font-size:11px;color:#6b7683;font-weight:500;margin-left:3px}
+.d{font-size:11px;text-align:right;margin-top:4px;color:#6b7683}
+.up{color:${sec.accent}}
+.cv{position:relative;height:150px;margin-top:10px}
+.note{font-size:10.5px;color:#6b7683;margin:2px 0 4px}
+.empty{color:#6b7683;font-size:13px;border:1px dashed #2a323c;border-radius:14px;padding:28px;text-align:center}
+</style></head><body>
+<header><h1><span class="num">${String(sec.n).padStart(2, "0")}</span> &nbsp;${esc(sec.title)}</h1><span class="upd">Updated ${esc(updated)}</span></header>
+<div class="grid" id="g"></div>
+<script>
+const CHARTS=${payload};const ACCENT=${JSON.stringify(sec.accent)};
+const fmtD=(ms)=>new Date(ms).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"2-digit",timeZone:"UTC"});
+const g=document.getElementById("g");
+if(!CHARTS.length){g.outerHTML='<div class="empty">No entries for this section yet. Add records in Notion and they appear here after the next update.</div>';}
+for(const c of CHARTS){
+  const pts=c.points.map(([d,v])=>({x:Date.parse(d),y:v}));
+  const last=pts[pts.length-1],first=pts[0];
+  const card=document.createElement("div");card.className="card";
+  const diff=last.y-first.y;
+  const dTxt=pts.length>1?((diff>=0?"+":"")+diff.toFixed(c.decimals)+" "+c.unit+" since "+fmtD(first.x)):"First entry "+fmtD(first.x);
+  card.innerHTML='<div class="top"><div><div class="t"></div><div class="u"></div></div><div><div class="big">'+last.y.toFixed(c.decimals)+'<small></small></div><div class="d"></div></div></div>'+(c.note?'<div class="note"></div>':'')+'<div class="cv"><canvas></canvas></div>';
+  card.querySelector(".t").textContent=c.title;
+  card.querySelector(".u").textContent="Unit: "+c.unit+" · "+pts.length+" entr"+(pts.length===1?"y":"ies");
+  card.querySelector("small").textContent=c.unit;
+  card.querySelector(".d").textContent=dTxt;
+  if(c.note)card.querySelector(".note").textContent=c.note;
+  g.appendChild(card);
+  const pad=pts.length===1?3*86400000:0;
+  new Chart(card.querySelector("canvas"),{type:"line",
+    data:{datasets:[{data:pts,borderColor:ACCENT,backgroundColor:ACCENT+"22",fill:true,tension:.3,pointRadius:pts.length>25?0:3,pointBackgroundColor:ACCENT,borderWidth:2}]},
+    options:{responsive:true,maintainAspectRatio:false,animation:false,
+      plugins:{legend:{display:false},tooltip:{callbacks:{title:(i)=>fmtD(i[0].parsed.x),label:(i)=>i.parsed.y.toFixed(c.decimals)+" "+c.unit}}},
+      scales:{x:{type:"linear",min:first.x-pad,max:last.x+pad,grid:{display:false},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10},callback:(v)=>fmtD(v)}},
+              y:{grace:"10%",grid:{color:"#1d232b"},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10}},title:{display:true,text:c.unit,color:"#6b7683",font:{size:10}}}}}});
+}
+</script></body></html>`;
+}
+
+function indexPage(updated) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Athletic Mode charts</title>
+<style>body{background:#0b0d10;color:#e8ecf1;font-family:-apple-system,Segoe UI,sans-serif;padding:24px}a{display:block;color:#e8ecf1;text-decoration:none;padding:14px 16px;margin:8px 0;background:#12161b;border:1px solid #1d232b;border-radius:12px}small{color:#6b7683}</style></head><body>
+<h2>ATHLETIC MODE · ANALYTICS</h2><small>Updated ${esc(updated)}</small>
+${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${String(s.n).padStart(2, "0")}</b> &nbsp;${esc(s.title)}</a>`).join("")}
+</body></html>`;
+}
+
+// ---------- 6. Run ----------
+async function main() {
+  let body, meas, perf;
+  if (SAMPLE) ({ body, meas, perf } = sampleData());
+  else {
+    if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
+    [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
+  }
+  const ps = perfCharts(perf, body);
+  const byId = {
+    "body-composition": bodyCharts(body),
+    "body-measurements": measCharts(body, meas),
+    strength: ps.strength,
+    power: ps.power,
+    endurance: ps.endurance,
+    "mobility-flexibility": [...ps.mobility, ...ps.flexibility],
+    movement: ps.movement,
+  };
+  // remove charts with no data
+  for (const k of Object.keys(byId)) byId[k] = byId[k].filter((c) => c.points.length);
+
+  const secret = process.env.SECRET_FOLDER || config.secretFolder;
+  if (!SAMPLE && (!/^[A-Za-z0-9_-]{12,}$/.test(secret) || secret.startsWith("REPLACE"))) {
+    throw new Error("Set the SECRET_FOLDER secret (12+ random letters/numbers) - see SETUP.md.");
+  }
+  const out = join(ROOT, "dist");
+  rmSync(out, { recursive: true, force: true });
+  const dir = join(out, SAMPLE ? "sample" : secret);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(out, "index.html"), "<!doctype html><meta name=robots content=noindex><title>-</title>");
+  writeFileSync(join(out, "robots.txt"), "User-agent: *\nDisallow: /\n");
+  const updated = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  writeFileSync(join(dir, "index.html"), indexPage(updated));
+  for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), page(s, byId[s.id], updated));
+  console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "));
+}
+main().catch((e) => { console.error("BUILD FAILED:", e.message); process.exit(1); });
