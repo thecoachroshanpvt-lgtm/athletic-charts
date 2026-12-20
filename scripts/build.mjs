@@ -936,12 +936,12 @@ function buildStreaks(sessions, nutrition, habits, today) {
   }
   const water = new Set([...waterBy].filter(([, v]) => v >= WATER_GOAL - 1e-9).map(([k]) => k));
   const sleep = new Set(habits.filter((r) => isN(r.sleep) && r.sleep >= SLEEP_GOAL_H).map((r) => r.date));
-  const left = [{ icon: "🏋️", title: "Training", rule: "Counts when a session is marked Done. Rest days break it.", color: "#fb923c", ...streakStats(train, today) }];
-  for (const h of HABIT_FIELDS) left.push({ icon: "✅", title: h, rule: "Counts when the habit is ticked.", color: "#fbbf24", ...streakStats(new Set(habits.filter((r) => r.checks[h]).map((r) => r.date)), today) });
+  const left = [{ icon: "🏋️", title: "Training", rule: "Counts when a session is marked Done. Rest days break it.", color: "#ffa344", ...streakStats(train, today) }];
+  for (const h of HABIT_FIELDS) left.push({ icon: "•", title: h, rule: "Counts when the habit is ticked.", color: "#ffa344", ...streakStats(new Set(habits.filter((r) => r.checks[h]).map((r) => r.date)), today) });
   const right = [
-    { icon: "🍽️", title: "Meals logged", rule: "Counts when at least one meal is in your Nutrition Log.", color: "#4ade80", ...streakStats(meal, today) },
-    { icon: "💧", title: WATER_GOAL + " L Water", rule: "Counts when the day's water adds up to " + WATER_GOAL + " L or more.", color: "#38bdf8", ...streakStats(water, today) },
-    { icon: "😴", title: "Recovery · sleep " + SLEEP_GOAL_H + " h+", rule: "Counts when Sleep (h) in Habits is " + SLEEP_GOAL_H + " or more.", color: "#a78bfa", ...streakStats(sleep, today) },
+    { icon: "🍽️", title: "Meals logged", rule: "Counts when at least one meal is in your Nutrition Log.", color: "#4dab9a", ...streakStats(meal, today) },
+    { icon: "💧", title: WATER_GOAL + " L Water", rule: "Counts when the day's water adds up to " + WATER_GOAL + " L or more.", color: "#529cca", ...streakStats(water, today) },
+    { icon: "😴", title: "Recovery · sleep " + SLEEP_GOAL_H + " h+", rule: "Counts when Sleep (h) in Habits is " + SLEEP_GOAL_H + " or more.", color: "#9a6dd7", ...streakStats(sleep, today) },
   ];
   return { left, right };
 }
@@ -959,29 +959,35 @@ function sampleStreaks(today) {
 }
 function streaksPage(sec, st, today, updated) {
   const row = (s) => `<div class="s" style="--a:${s.color}" title="${esc(s.rule)}">
-<div class="n"><span class="i">${s.icon}</span><span class="t">${esc(s.title)}</span>${s.todayDone ? '<em class="ok">today ✓</em>' : ""}</div>
-<div class="v"><b>${s.cur}</b><small>${s.cur === 1 ? "day" : "days"}</small></div>
-<div class="m"><span>best ${s.best}</span><span>${s.n30}/30</span></div>
-<div class="dots">${s.last.map((x) => `<i class="${x.on ? "on" : ""}" title="${x.d}"></i>`).join("")}</div></div>`;
+<span class="i">${s.icon}</span>
+<div class="n"><div class="t">${esc(s.title)}</div><div class="m">best ${s.best} · ${s.n30}/30 days${s.todayDone ? ' · <span class="ok">done today</span>' : ""}</div></div>
+<div class="dots">${s.last.map((x) => `<i class="${x.on ? "on" : ""}" title="${x.d}"></i>`).join("")}</div>
+<div class="v"><b>${s.cur}</b> <span>${s.cur === 1 ? "day" : "days"}</span></div></div>`;
+  const warn = st.missing && st.missing.length ? `<div class="w">Cannot read: <b>${st.missing.map(esc).join(", ")}</b>. In Notion, open that table, tap ••• then Connections, and add Athletic Charts. Then run the update again.</div>` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>${esc(sec.title)}</title>
-<style>*{box-sizing:border-box}body{margin:0;background:#0f1318;color:#e8ecf1;font:14px/1.35 -apple-system,system-ui,Segoe UI,sans-serif;padding:12px}
-.g{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
-@media(max-width:520px){.g{grid-template-columns:1fr}}
-.p{background:#171c23;border:1px solid #232a33;border-radius:14px;padding:12px}
-.p h2{margin:2px 4px 10px;font-size:14px;letter-spacing:.02em;color:#e8ecf1}
-.s{display:grid;grid-template-columns:1fr auto;grid-template-areas:"n v" "m v" "d d";gap:2px 10px;padding:10px;border-radius:10px;background:#1d232b;border-left:3px solid var(--a);margin-bottom:8px}
-.n{grid-area:n;display:flex;align-items:center;gap:6px;min-width:0}.t{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ok{font-style:normal;font-size:10px;background:#14532d;color:#86efac;padding:1px 6px;border-radius:99px;white-space:nowrap}
-.v{grid-area:v;text-align:right;align-self:center}.v b{font-size:28px;line-height:1;color:var(--a)}.v small{display:block;color:#6b7683;font-size:10px}
-.m{grid-area:m;color:#9aa5b1;font-size:11px;display:flex;gap:10px}
-.dots{grid-area:d;display:flex;gap:4px;margin-top:6px}.dots i{flex:1;max-width:22px;height:8px;border-radius:3px;background:#2a323c}.dots i.on{background:var(--a)}
-.f{color:#6b7683;font-size:11px;margin:4px 2px 0}.w{background:#3b2a12;border:1px solid #7c4a0a;color:#fcd34d;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px}</style></head><body>
-${st.missing && st.missing.length ? `<div class="w">Cannot read: <b>${st.missing.map(esc).join(", ")}</b>. In Notion, open that table, tap ••• then Connections, and add Athletic Charts. Then run the update again.</div>` : ""}
-<div class="g"><section class="p"><h2>🔥 Habits and training</h2>${st.left.map(row).join("")}</section>
-<section class="p"><h2>🥗 Nutrition, water and recovery</h2>${st.right.map(row).join("")}</section></div>
-<div class="f">Dots show the last 7 days, newest on the right. 30-day count is the second number. Streaks count up to ${today}. Updated ${updated}.</div></body></html>`;
+<style>
+:root{--bg:#191919;--tx:rgba(255,255,255,.81);--mu:rgba(255,255,255,.46);--ln:rgba(255,255,255,.094);--off:rgba(255,255,255,.1);--ok:#4dab9a;--wbg:rgba(255,163,68,.12)}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--tx:#37352f;--mu:rgba(55,53,47,.55);--ln:rgba(55,53,47,.09);--off:rgba(55,53,47,.1);--ok:#0f7b6c;--wbg:rgba(217,115,13,.1)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif;font-size:16px;line-height:1.5;padding:8px 6px;-webkit-font-smoothing:antialiased}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:12px 40px}
+@media(max-width:620px){.g{grid-template-columns:1fr}}
+h2{font-size:16px;font-weight:600;margin:0 0 6px;padding-bottom:6px;border-bottom:1px solid var(--ln)}
+.s{display:flex;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid var(--ln)}
+.i{width:24px;text-align:center;font-size:18px}
+.n{flex:1;min-width:0}.t{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m{font-size:12px;color:var(--mu)}.ok{color:var(--ok)}
+.dots{display:flex;gap:3px}.dots i{width:9px;height:9px;border-radius:2px;background:var(--off)}.dots i.on{background:var(--a)}
+.v{min-width:64px;text-align:right;white-space:nowrap}.v b{font-size:18px;font-weight:600;color:var(--a)}.v span{font-size:12px;color:var(--mu)}
+.w{background:var(--wbg);border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:14px}
+.f{color:var(--mu);font-size:12px;margin-top:12px}
+</style></head><body>
+${warn}
+<div class="g"><section><h2>Habits and training</h2>${st.left.map(row).join("")}</section>
+<section><h2>Nutrition, water and recovery</h2>${st.right.map(row).join("")}</section></div>
+<div class="f">Squares show the last 7 days, newest on the right. Streaks count up to ${today}. Updated ${updated}.</div></body></html>`;
 }
 
 // ---------- 5. HTML ----------
