@@ -41,6 +41,9 @@ const TOKEN = process.env.NOTION_TOKEN;
 // The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
 const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
 const POSTURE_DB = process.env.NOTION_POSTURE_DB || "43cd769fcf23810cb032cfcdf0560a89";
+const CARDIO_DB = process.env.NOTION_CARDIO_DB || "43cd769fcf2381ad9bbeefc394b45e55";
+const COND_DB = process.env.NOTION_COND_DB || "43cd769fcf2381e5bd7bc5065a02c4a2";
+const HYROX_DB = process.env.NOTION_HYROX_DB || "43cd769fcf23812186fed80190635418";
 const SKILL_DB = process.env.NOTION_SKILL_DB || "43cd769fcf23813e9d6ae17bcee2cc5a";
 const SCREEN_DB = process.env.NOTION_SCREEN_DB || "43cd769fcf23819486cbf5c35d1a4213";
 const CORE_DB = process.env.NOTION_CORE_DB || "43cd769fcf23815380bbd40417b13980";
@@ -142,7 +145,10 @@ function readHeart(rows) {
 function heartCharts(heart) {
   const names = new Set();
   for (const r of heart) for (const k of Object.keys(r.v)) names.add(k);
-  return [...names].map((k) => ({ title: cleanLabel(k), unit: unitOf(k), points: seriesFrom(heart, k), decimals: 1, keep: true }));
+  return [...names].map((k) => {
+    const lower = /resting/i.test(k), higher = /recovery|vo2|hrv/i.test(k);
+    return { title: cleanLabel(k), unit: unitOf(k), points: seriesFrom(heart, k), decimals: 1, keep: true, note: lower ? "Lower is usually better" : higher ? "Higher is usually better" : "" };
+  });
 }
 function readPosture(rows) {
   return rows.map((r) => ({
@@ -255,6 +261,64 @@ function screenCard(rows) {
   }
   return [{ title: "Movement screen", keep: true, tabs }];
 }
+function readCardio(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return { activity: textOf(p["Activity"]), date: dateOf(p["Date"]), km: num(p["Distance (km)"]), min: num(p["Duration (min)"]), avg: num(p["Average heart rate (bpm)"]), max: num(p["Max heart rate (bpm)"]), rpe: num(p["Effort (1-10)"]) };
+  }).filter((r) => r.activity && r.date);
+}
+// One card per activity with tab buttons. Pace and the Cooper estimate are worked out here. Notes are never published.
+function cardioCharts(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.activity.toLowerCase();
+    if (!groups.has(k)) groups.set(k, { name: r.activity, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  const pos = (v) => (isN(v) && v > 0 ? v : null);
+  return [...groups.values()].map(({ name, rows }) => {
+    const ser = (fn) => seriesFrom(rows.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => isN(r.v.x)), "x");
+    const tabs = [
+      { label: "Distance", unit: "km", decimals: 2, points: ser((r) => pos(r.km)), note: "" },
+      { label: "Duration", unit: "min", decimals: 1, points: ser((r) => pos(r.min)), note: "" },
+      { label: "Pace", unit: "min/km", decimals: 2, points: ser((r) => (pos(r.km) && pos(r.min) ? r.min / r.km : null)), note: "Lower is faster" },
+      { label: "Avg heart rate", unit: "bpm", decimals: 0, points: ser((r) => pos(r.avg)), note: "Same pace at a lower heart rate usually means better fitness" },
+      { label: "Max heart rate", unit: "bpm", decimals: 0, points: ser((r) => pos(r.max)), note: "" },
+      { label: "Effort", unit: "score 1-10", decimals: 0, range: [0, 10], points: ser((r) => pos(r.rpe)), note: "How hard it felt" },
+    ];
+    if (/cooper/i.test(name)) tabs.push({ label: "Est. VO2 max", unit: "ml/kg/min", decimals: 1, points: ser((r) => (pos(r.km) ? Math.round(((r.km * 1000 - 504.9) / 44.73) * 10) / 10 : null)), note: "Estimate from Cooper 12-min distance, not a lab test. Higher is better" });
+    return { title: name, keep: true, tabs: tabs.filter((t) => t.points.length) };
+  }).filter((c) => c.tabs.length);
+}
+function readCond(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return { test: textOf(p["Workout"]), date: dateOf(p["Date"]), unit: p["Unit"]?.select?.name ?? "", left: num(p["Score"]), right: undefined };
+  }).filter((r) => r.test && r.date && isN(r.left));
+}
+function condCharts(rows) {
+  return mobilityCharts(rows).map((m) => {
+    if (m.unit === "min" || m.unit === "sec") { m.note = "Time: lower is better"; m.decimals = m.unit === "min" ? 2 : 0; }
+    else if (m.unit === "rounds") { m.decimals = 1; m.note = "Rounds: higher is better"; }
+    return m;
+  });
+}
+const STATIONS = ["SkiErg", "Sled push", "Sled pull", "Burpee broad jumps", "Rowing", "Farmers carry", "Sandbag lunges", "Wall balls"];
+function readHyrox(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    const o = { date: dateOf(p["Date"]), total: num(p["Total time (min)"]), run: num(p["Running total (min)"]) };
+    for (const st of STATIONS) o[st] = num(p[st + " (min)"]);
+    return o;
+  }).filter((r) => r.date);
+}
+function hyroxCard(rows) {
+  if (!rows.length) return [];
+  const ser = (fn) => seriesFrom(rows.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => isN(r.v.x)), "x");
+  const tabs = [{ label: "Total time", unit: "min", decimals: 2, points: ser((r) => r.total), note: "Lower is better" }, { label: "Running", unit: "min", decimals: 2, points: ser((r) => r.run), note: "All 8 runs added together. Lower is better" }];
+  for (const st of STATIONS) tabs.push({ label: st, unit: "min", decimals: 2, points: ser((r) => r[st]), note: "Lower is better" });
+  return [{ title: "Hyrox", keep: true, tabs: tabs.filter((t) => t.points.length) }];
+}
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -300,6 +364,14 @@ function sampleData() {
   for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
   const posture = [];
   for (let i = 0; i < 6; i++) { posture.push({ issue: "Neck - forward head", date: days(i * 14), status: i > 4 ? "Solved" : "On process", pct: 10 + i * 16 }); posture.push({ issue: "Shoulders - rounded shoulders", date: days(i * 14), status: "On process", pct: 5 + i * 9 }); }
+  const cardio = [], cond = [], hyrox = [];
+  for (let i = 0; i < 6; i++) {
+    cardio.push({ activity: "Run", date: days(i * 14), km: 5 + i * 0.3, min: 32 - i * 0.6, avg: 160 - i, max: 180, rpe: 7 });
+    cardio.push({ activity: "Cooper 12-min test", date: days(i * 14), km: 2.4 + i * 0.05, min: 12, avg: 175, max: 190, rpe: 9 });
+    cond.push({ test: "AMRAP 20 min: 5 pull-ups, 10 push-ups, 15 squats", date: days(i * 14), unit: "rounds", left: 8 + i * 0.5, right: undefined });
+    cond.push({ test: "For time: 3 rounds of 400 m run + 21 swings", date: days(i * 14), unit: "min", left: 14 - i * 0.4, right: undefined });
+    hyrox.push({ date: days(i * 14), total: 90 - i * 2, run: 40 - i, "SkiErg": 5 - i * 0.1, "Sled push": 4, "Sled pull": 5, "Burpee broad jumps": 6, "Rowing": 5.5, "Farmers carry": 3, "Sandbag lunges": 6, "Wall balls": 7 });
+  }
   const skill = [], screen = [];
   for (let i = 0; i < 6; i++) {
     skill.push({ test: "Handstand hold", date: days(i * 14), unit: "sec", left: 5 + i * 4, right: undefined });
@@ -323,7 +395,7 @@ function sampleData() {
     mobility.push({ test: "Wide sit", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: undefined });
     mobility.push({ test: "Hip internal rotation", date: days(i * 14), unit: "degrees", left: 30 + i * 3, right: 26 + i * 4 });
   }
-  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen };
+  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -523,13 +595,19 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [];
-  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen } = sampleData());
+  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [];
+  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
+    try { cardio = readCardio(await fetchAllRows(CARDIO_DB)); }
+    catch (e) { console.warn("Cardio sessions table not readable (is it shared with the integration?):", e.message); }
+    try { cond = readCond(await fetchAllRows(COND_DB)); }
+    catch (e) { console.warn("Conditioning workouts table not readable (is it shared with the integration?):", e.message); }
+    try { hyrox = readHyrox(await fetchAllRows(HYROX_DB)); }
+    catch (e) { console.warn("Hyrox table not readable (is it shared with the integration?):", e.message); }
     try { skill = readMobility(await fetchAllRows(SKILL_DB)); }
     catch (e) { console.warn("Skill tracker table not readable (is it shared with the integration?):", e.message); }
     try { screen = readScreen(await fetchAllRows(SCREEN_DB)); }
@@ -556,7 +634,7 @@ async function main() {
   byId.balance = [...mobilityCharts(balance), ...ps.balance];
   byId["flexibility-mobility"] = [...mobilityCharts(mobility), ...ps["flexibility-mobility"]];
   byId.posture = [...postureCharts(posture), ...ps.posture];
-  byId.cardiovascular = [...heartCharts(heart), ...ps.cardiovascular];
+  byId.cardiovascular = [...heartCharts(heart), ...cardioCharts(cardio), ...condCharts(cond), ...hyroxCard(hyrox), ...ps.cardiovascular];
 
   // remove charts with no data
   // Body sections always show every card (empty ones say "No entries yet"); test sections only show tests you have logged.
