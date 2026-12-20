@@ -927,6 +927,23 @@ function streakStats(set, today) {
   const n30 = Array.from({ length: 30 }, (_, i) => dayAdd(today, -i)).filter((x) => set.has(x)).length;
   return { cur, best, last, n30, todayDone: set.has(today) };
 }
+// Notion-style line icons (stroke follows the text colour, no emoji)
+const ICON_PATHS = {
+  train: '<path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>',
+  meal: '<path d="M3 2v7a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V2M7 2v20M21 15V2a5 5 0 0 0-5 5v6a2 2 0 0 0 2 2h3zm0 0v7"/>',
+  water: '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
+  sleep: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/>',
+  bookopen: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2zM22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  sparkle: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>',
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+  bulb: '<path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.8.7 1 1.3 1 2.3h6c0-1 .2-1.6 1-2.3A7 7 0 0 0 12 2z"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="M4.9 4.9l14.2 14.2"/>',
+  star: '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.2-6.2 3.2L7 14.2 2 9.3l6.9-1z"/>',
+  dot: '<circle cx="12" cy="12" r="2"/>',
+};
+const HABIT_ICON = { "Wake up 5:30 AM": "sun", "Qirah": "bookopen", "Personal hygiene": "sparkle", "Philosophy book": "book", "Learning": "bulb", "No SDPF": "ban", "5 Salah": "star" };
+const svgIcon = (k) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[k] || ICON_PATHS.dot}</svg>`;
 function buildStreaks(sessions, nutrition, habits, today) {
   const train = new Set(sessions.filter((r) => r.done).map((r) => r.date));
   const waterBy = new Map(), meal = new Set();
@@ -936,12 +953,12 @@ function buildStreaks(sessions, nutrition, habits, today) {
   }
   const water = new Set([...waterBy].filter(([, v]) => v >= WATER_GOAL - 1e-9).map(([k]) => k));
   const sleep = new Set(habits.filter((r) => isN(r.sleep) && r.sleep >= SLEEP_GOAL_H).map((r) => r.date));
-  const left = [{ icon: "🏋️", title: "Training", rule: "Counts when a session is marked Done. Rest days break it.", color: "#ffa344", ...streakStats(train, today) }];
-  for (const h of HABIT_FIELDS) left.push({ icon: "•", title: h, rule: "Counts when the habit is ticked.", color: "#ffa344", ...streakStats(new Set(habits.filter((r) => r.checks[h]).map((r) => r.date)), today) });
+  const left = [{ icon: "train", title: "Training", rule: "Counts when a session is marked Done. Rest days break it.", color: "#ffa344", ...streakStats(train, today) }];
+  for (const h of HABIT_FIELDS) left.push({ icon: HABIT_ICON[h] || "dot", title: h, rule: "Counts when the habit is ticked.", color: "#ffa344", ...streakStats(new Set(habits.filter((r) => r.checks[h]).map((r) => r.date)), today) });
   const right = [
-    { icon: "🍽️", title: "Meals logged", rule: "Counts when at least one meal is in your Nutrition Log.", color: "#4dab9a", ...streakStats(meal, today) },
-    { icon: "💧", title: WATER_GOAL + " L Water", rule: "Counts when the day's water adds up to " + WATER_GOAL + " L or more.", color: "#529cca", ...streakStats(water, today) },
-    { icon: "😴", title: "Recovery · sleep " + SLEEP_GOAL_H + " h+", rule: "Counts when Sleep (h) in Habits is " + SLEEP_GOAL_H + " or more.", color: "#9a6dd7", ...streakStats(sleep, today) },
+    { icon: "meal", title: "Meals logged", rule: "Counts when at least one meal is in your Nutrition Log.", color: "#4dab9a", ...streakStats(meal, today) },
+    { icon: "water", title: WATER_GOAL + " L Water", rule: "Counts when the day's water adds up to " + WATER_GOAL + " L or more.", color: "#529cca", ...streakStats(water, today) },
+    { icon: "sleep", title: "Recovery · sleep " + SLEEP_GOAL_H + " h+", rule: "Counts when Sleep (h) in Habits is " + SLEEP_GOAL_H + " or more.", color: "#9a6dd7", ...streakStats(sleep, today) },
   ];
   return { left, right };
 }
@@ -959,7 +976,7 @@ function sampleStreaks(today) {
 }
 function streaksPage(sec, st, today, updated) {
   const row = (s) => `<div class="s" style="--a:${s.color}" title="${esc(s.rule)}">
-<span class="i">${s.icon}</span>
+<span class="i">${svgIcon(s.icon)}</span>
 <div class="n"><div class="t">${esc(s.title)}</div><div class="m">best ${s.best} · ${s.n30}/30 days${s.todayDone ? ' · <span class="ok">done today</span>' : ""}</div></div>
 <div class="dots">${s.last.map((x) => `<i class="${x.on ? "on" : ""}" title="${x.d}"></i>`).join("")}</div>
 <div class="v"><b>${s.cur}</b> <span>${s.cur === 1 ? "day" : "days"}</span></div></div>`;
@@ -976,7 +993,7 @@ body{margin:0;background:var(--bg);color:var(--tx);font-family:ui-sans-serif,-ap
 @media(max-width:620px){.g{grid-template-columns:1fr}}
 h2{font-size:16px;font-weight:600;margin:0 0 6px;padding-bottom:6px;border-bottom:1px solid var(--ln)}
 .s{display:flex;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid var(--ln)}
-.i{width:24px;text-align:center;font-size:18px}
+.i{width:24px;height:24px;display:flex;align-items:center;justify-content:center;color:var(--tx);opacity:.8;flex:none}
 .n{flex:1;min-width:0}.t{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .m{font-size:12px;color:var(--mu)}.ok{color:var(--ok)}
 .dots{display:flex;gap:3px}.dots i{width:9px;height:9px;border-radius:2px;background:var(--off)}.dots i.on{background:var(--a)}
