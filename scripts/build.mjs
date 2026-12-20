@@ -59,6 +59,9 @@ const TARGETS_DB = process.env.NOTION_TARGETS_DB || "43cd769fcf23813aac2fd8bba7c
 const SESSIONS_DB = process.env.NOTION_SESSIONS_DB || "436d769fcf23816e9344d263220df951";
 const WATER_GOAL = Number(process.env.WATER_GOAL_L || 3);
 const UTC_OFFSET_H = Number(process.env.UTC_OFFSET_HOURS || 4);
+const HABITS_DB = process.env.NOTION_HABITS_DB || "434d769fcf2380788b70ee1c747950db";
+const SLEEP_GOAL_H = Number(process.env.SLEEP_GOAL_H || 7);
+const HABIT_FIELDS = ["Wake up 5:30 AM", "Qirah", "Personal hygiene", "Philosophy book", "Learning", "No SDPF", "5 Salah"];
 const IDS = {
   bca: process.env.NOTION_BCA_DB,
   meas: process.env.NOTION_MEASUREMENTS_DB,
@@ -899,11 +902,20 @@ render();
 </script></body></html>`;
 }
 
-// ---------- Streaks (training, water, meals) ----------
+// ---------- Streaks (habits and training | meals, water and recovery) ----------
 // Reads only dates and yes/no results. Session names, meal names and notes are never published.
 const dayAdd = (iso, n) => new Date(Date.parse(iso + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
 function readSessions(rows) {
   return rows.map((r) => ({ date: dateOf(r.properties["Date"]), done: r.properties["Status"]?.select?.name === "Done" })).filter((r) => r.date);
+}
+function readHabits(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    const date = dateOf(p["Date"]) || (r.created_time ? new Date(Date.parse(r.created_time) + UTC_OFFSET_H * 3600000).toISOString().slice(0, 10) : null);
+    const checks = {};
+    for (const h of HABIT_FIELDS) checks[h] = p[h]?.checkbox === true;
+    return { date, checks, sleep: num(p["Sleep (h)"]) };
+  }).filter((r) => r.date);
 }
 function streakStats(set, today) {
   let cur = 0, d = set.has(today) ? today : dayAdd(today, -1);
@@ -911,10 +923,11 @@ function streakStats(set, today) {
   let best = 0, run = 0, prev = null;
   for (const x of [...set].filter((x) => x <= today).sort()) { run = prev && dayAdd(prev, 1) === x ? run + 1 : 1; best = Math.max(best, run); prev = x; }
   const last = [];
-  for (let i = 29; i >= 0; i--) { const x = dayAdd(today, -i); last.push({ d: x, on: set.has(x) }); }
-  return { cur, best, last, n7: last.slice(-7).filter((x) => x.on).length, n30: last.filter((x) => x.on).length, todayDone: set.has(today) };
+  for (let i = 6; i >= 0; i--) { const x = dayAdd(today, -i); last.push({ d: x, on: set.has(x) }); }
+  const n30 = Array.from({ length: 30 }, (_, i) => dayAdd(today, -i)).filter((x) => set.has(x)).length;
+  return { cur, best, last, n30, todayDone: set.has(today) };
 }
-function buildStreaks(sessions, nutrition, today) {
+function buildStreaks(sessions, nutrition, habits, today) {
   const train = new Set(sessions.filter((r) => r.done).map((r) => r.date));
   const waterBy = new Map(), meal = new Set();
   for (const r of nutrition) {
@@ -922,42 +935,52 @@ function buildStreaks(sessions, nutrition, today) {
     if (isN(r.kcal) && r.kcal > 0) meal.add(r.date);
   }
   const water = new Set([...waterBy].filter(([, v]) => v >= WATER_GOAL - 1e-9).map(([k]) => k));
-  return [
-    { key: "train", icon: "🏋️", title: "Training", rule: "A day counts when a session is marked Done. Rest days break the streak.", color: "#fb923c", ...streakStats(train, today) },
-    { key: "water", icon: "💧", title: WATER_GOAL + " L Water", rule: "A day counts when your logged water adds up to " + WATER_GOAL + " L or more.", color: "#38bdf8", ...streakStats(water, today) },
-    { key: "meal", icon: "🍽️", title: "Meals logged", rule: "A day counts when at least one meal is in your Nutrition Log.", color: "#4ade80", ...streakStats(meal, today) },
+  const sleep = new Set(habits.filter((r) => isN(r.sleep) && r.sleep >= SLEEP_GOAL_H).map((r) => r.date));
+  const left = [{ icon: "🏋️", title: "Training", rule: "Counts when a session is marked Done. Rest days break it.", color: "#fb923c", ...streakStats(train, today) }];
+  for (const h of HABIT_FIELDS) left.push({ icon: "✅", title: h, rule: "Counts when the habit is ticked.", color: "#fbbf24", ...streakStats(new Set(habits.filter((r) => r.checks[h]).map((r) => r.date)), today) });
+  const right = [
+    { icon: "🍽️", title: "Meals logged", rule: "Counts when at least one meal is in your Nutrition Log.", color: "#4ade80", ...streakStats(meal, today) },
+    { icon: "💧", title: WATER_GOAL + " L Water", rule: "Counts when the day's water adds up to " + WATER_GOAL + " L or more.", color: "#38bdf8", ...streakStats(water, today) },
+    { icon: "😴", title: "Recovery · sleep " + SLEEP_GOAL_H + " h+", rule: "Counts when Sleep (h) in Habits is " + SLEEP_GOAL_H + " or more.", color: "#a78bfa", ...streakStats(sleep, today) },
   ];
+  return { left, right };
 }
 function sampleStreaks(today) {
-  const sess = [], nut = [];
+  const sess = [], nut = [], hab = [];
   for (let i = 0; i < 120; i++) {
     const d = dayAdd(today, -i);
     if (i > 2 && i % 3 !== 0) sess.push({ date: d, done: true });
     if (i !== 5 && i !== 6) nut.push({ date: d, kcal: 2200, water: i % 7 === 3 ? 2 : 3.2 });
+    const checks = {};
+    HABIT_FIELDS.forEach((h, k) => { checks[h] = i % (k + 4) !== 2; });
+    hab.push({ date: d, checks, sleep: i % 5 === 1 ? 6 : 7.5 });
   }
-  return buildStreaks(sess, nut, today);
+  return buildStreaks(sess, nut, hab, today);
 }
-function streaksPage(sec, streaks, today, updated) {
-  const card = (s) => `<section class="c" style="--a:${s.color}">
-<div class="h"><span class="i">${s.icon}</span><span class="t">${esc(s.title)}</span>${s.todayDone ? '<span class="ok">Done today</span>' : '<span class="no">Not yet today</span>'}</div>
-<div class="big"><b>${s.cur}</b><span>day${s.cur === 1 ? "" : "s"} in a row</span></div>
-<div class="row"><div><b>${s.best}</b><small>best streak</small></div><div><b>${s.n7}/7</b><small>last 7 days</small></div><div><b>${s.n30}/30</b><small>last 30 days</small></div></div>
-<div class="dots">${s.last.map((x) => `<i class="${x.on ? "on" : ""}" title="${x.d}"></i>`).join("")}</div>
-<p class="r">${esc(s.rule)}</p></section>`;
+function streaksPage(sec, st, today, updated) {
+  const row = (s) => `<div class="s" style="--a:${s.color}" title="${esc(s.rule)}">
+<div class="n"><span class="i">${s.icon}</span><span class="t">${esc(s.title)}</span>${s.todayDone ? '<em class="ok">today ✓</em>' : ""}</div>
+<div class="v"><b>${s.cur}</b><small>${s.cur === 1 ? "day" : "days"}</small></div>
+<div class="m"><span>best ${s.best}</span><span>${s.n30}/30</span></div>
+<div class="dots">${s.last.map((x) => `<i class="${x.on ? "on" : ""}" title="${x.d}"></i>`).join("")}</div></div>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>${esc(sec.title)}</title>
-<style>*{box-sizing:border-box}body{margin:0;background:#0f1318;color:#e8ecf1;font:14px/1.4 -apple-system,system-ui,Segoe UI,sans-serif;padding:14px}
-.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
-.c{background:#171c23;border:1px solid #232a33;border-radius:14px;padding:14px;border-top:3px solid var(--a)}
-.h{display:flex;align-items:center;gap:8px}.i{font-size:20px}.t{font-weight:600;flex:1}
-.ok,.no{font-size:11px;padding:2px 8px;border-radius:99px}.ok{background:#14532d;color:#86efac}.no{background:#2a2f37;color:#9aa5b1}
-.big{margin:10px 0 8px;display:flex;align-items:baseline;gap:8px}.big b{font-size:44px;line-height:1;color:var(--a)}.big span{color:#9aa5b1}
-.row{display:flex;gap:14px;margin-bottom:10px}.row b{display:block;font-size:16px}.row small{color:#6b7683;font-size:11px}
-.dots{display:flex;flex-wrap:wrap;gap:4px}.dots i{width:14px;height:14px;border-radius:4px;background:#232a33}.dots i.on{background:var(--a)}
-.r{color:#6b7683;font-size:11px;margin:10px 0 0}.f{color:#6b7683;font-size:11px;margin-top:12px}</style></head><body>
-<div class="g">${streaks.map(card).join("")}</div>
-<div class="f">Last 30 days, oldest on the left. Streak counts up to ${today}. Updated ${updated}.</div></body></html>`;
+<style>*{box-sizing:border-box}body{margin:0;background:#0f1318;color:#e8ecf1;font:14px/1.35 -apple-system,system-ui,Segoe UI,sans-serif;padding:12px}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+@media(max-width:520px){.g{grid-template-columns:1fr}}
+.p{background:#171c23;border:1px solid #232a33;border-radius:14px;padding:12px}
+.p h2{margin:2px 4px 10px;font-size:14px;letter-spacing:.02em;color:#e8ecf1}
+.s{display:grid;grid-template-columns:1fr auto;grid-template-areas:"n v" "m v" "d d";gap:2px 10px;padding:10px;border-radius:10px;background:#1d232b;border-left:3px solid var(--a);margin-bottom:8px}
+.n{grid-area:n;display:flex;align-items:center;gap:6px;min-width:0}.t{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ok{font-style:normal;font-size:10px;background:#14532d;color:#86efac;padding:1px 6px;border-radius:99px;white-space:nowrap}
+.v{grid-area:v;text-align:right;align-self:center}.v b{font-size:28px;line-height:1;color:var(--a)}.v small{display:block;color:#6b7683;font-size:10px}
+.m{grid-area:m;color:#9aa5b1;font-size:11px;display:flex;gap:10px}
+.dots{grid-area:d;display:flex;gap:4px;margin-top:6px}.dots i{flex:1;max-width:22px;height:8px;border-radius:3px;background:#2a323c}.dots i.on{background:var(--a)}
+.f{color:#6b7683;font-size:11px;margin:4px 2px 0}</style></head><body>
+<div class="g"><section class="p"><h2>🔥 Habits and training</h2>${st.left.map(row).join("")}</section>
+<section class="p"><h2>🥗 Nutrition, water and recovery</h2>${st.right.map(row).join("")}</section></div>
+<div class="f">Dots show the last 7 days, newest on the right. 30-day count is the second number. Streaks count up to ${today}. Updated ${updated}.</div></body></html>`;
 }
 
 // ---------- 5. HTML ----------
@@ -983,7 +1006,7 @@ const SECTIONS = [
   { id: "saq", n: 10, title: "SAQ · Speed, Agility, Quickness", accent: "#f0abfc" },
   { id: "power", n: 11, title: "Power", accent: "#facc15" },
   { id: "nutrition", n: 12, title: "Nutrition · Calories and macros", accent: "#fbbf24" },
-  { id: "streaks", n: 13, title: "Streaks · Training, water, meals", accent: "#fb923c" },
+  { id: "streaks", n: 13, title: "Streaks · Habits, training, nutrition, recovery", accent: "#fb923c" },
 ];
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1067,7 +1090,7 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let streaks = [], nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
+  let streaks = { left: [], right: [] }, nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
   if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power } = sampleData());
   const todayIso = new Date(Date.now() + UTC_OFFSET_H * 3600000).toISOString().slice(0, 10);
   if (SAMPLE) { const sn = sampleNutrition(); nutriDays = nutritionDays(sn.rows, sn.targets); streaks = sampleStreaks(todayIso); }
@@ -1114,7 +1137,9 @@ async function main() {
       nutriDays = nutritionDays(nRows, tRows);
       let sRows = [];
       try { sRows = readSessions(await fetchAllRows(SESSIONS_DB)); } catch (e) { console.warn("Daily sessions table not readable (is it shared with the integration?):", e.message); }
-      streaks = buildStreaks(sRows, nRows, todayIso);
+      let hRows = [];
+      try { hRows = readHabits(await fetchAllRows(HABITS_DB)); } catch (e) { console.warn("Habits table not readable (is it shared with the integration?):", e.message); }
+      streaks = buildStreaks(sRows, nRows, hRows, todayIso);
     } catch (e) { console.warn("Nutrition log not readable (is it shared with the integration?):", e.message); }
   }
   const ps = perfCharts(perf, body);
