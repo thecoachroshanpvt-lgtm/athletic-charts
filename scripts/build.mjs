@@ -977,7 +977,8 @@ function streaksPage(sec, st, today, updated) {
 .v{grid-area:v;text-align:right;align-self:center}.v b{font-size:28px;line-height:1;color:var(--a)}.v small{display:block;color:#6b7683;font-size:10px}
 .m{grid-area:m;color:#9aa5b1;font-size:11px;display:flex;gap:10px}
 .dots{grid-area:d;display:flex;gap:4px;margin-top:6px}.dots i{flex:1;max-width:22px;height:8px;border-radius:3px;background:#2a323c}.dots i.on{background:var(--a)}
-.f{color:#6b7683;font-size:11px;margin:4px 2px 0}</style></head><body>
+.f{color:#6b7683;font-size:11px;margin:4px 2px 0}.w{background:#3b2a12;border:1px solid #7c4a0a;color:#fcd34d;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px}</style></head><body>
+${st.missing && st.missing.length ? `<div class="w">Cannot read: <b>${st.missing.map(esc).join(", ")}</b>. In Notion, open that table, tap ••• then Connections, and add Athletic Charts. Then run the update again.</div>` : ""}
 <div class="g"><section class="p"><h2>🔥 Habits and training</h2>${st.left.map(row).join("")}</section>
 <section class="p"><h2>🥗 Nutrition, water and recovery</h2>${st.right.map(row).join("")}</section></div>
 <div class="f">Dots show the last 7 days, newest on the right. 30-day count is the second number. Streaks count up to ${today}. Updated ${updated}.</div></body></html>`;
@@ -1130,17 +1131,16 @@ async function main() {
     catch (e) { console.warn("Mobility tracker table not readable (is it shared with the integration?):", e.message); }
     try { posture = readPosture(await fetchAllRows(POSTURE_DB)); }
     catch (e) { console.warn("Posture tracker table not readable (is it shared with the integration?):", e.message); }
-    try {
-      const nRows = readNutrition(await fetchAllRows(NUTRITION_DB));
-      let tRows = [];
-      try { tRows = readTargets(await fetchAllRows(TARGETS_DB)); } catch (e) { console.warn("Daily targets table not readable (is it shared with the integration?):", e.message); }
-      nutriDays = nutritionDays(nRows, tRows);
-      let sRows = [];
-      try { sRows = readSessions(await fetchAllRows(SESSIONS_DB)); } catch (e) { console.warn("Daily sessions table not readable (is it shared with the integration?):", e.message); }
-      let hRows = [];
-      try { hRows = readHabits(await fetchAllRows(HABITS_DB)); } catch (e) { console.warn("Habits table not readable (is it shared with the integration?):", e.message); }
-      streaks = buildStreaks(sRows, nRows, hRows, todayIso);
-    } catch (e) { console.warn("Nutrition log not readable (is it shared with the integration?):", e.message); }
+    let nRows = [], sRows = [], hRows = [];
+    const miss = [];
+    try { nRows = readNutrition(await fetchAllRows(NUTRITION_DB)); } catch (e) { miss.push("Nutrition Log"); console.warn("Nutrition log not readable (is it shared with the integration?):", e.message); }
+    let tRows = [];
+    try { tRows = readTargets(await fetchAllRows(TARGETS_DB)); } catch (e) { console.warn("Daily targets table not readable (is it shared with the integration?):", e.message); }
+    nutriDays = nutritionDays(nRows, tRows);
+    try { sRows = readSessions(await fetchAllRows(SESSIONS_DB)); } catch (e) { miss.push("Daily sessions"); console.warn("Daily sessions table not readable (is it shared with the integration?):", e.message); }
+    try { hRows = readHabits(await fetchAllRows(HABITS_DB)); } catch (e) { miss.push("Habits"); console.warn("Habits table not readable (is it shared with the integration?):", e.message); }
+    streaks = buildStreaks(sRows, nRows, hRows, todayIso);
+    streaks.missing = miss;
   }
   const ps = perfCharts(perf, body);
   const byId = {
