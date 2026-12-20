@@ -41,6 +41,7 @@ const TOKEN = process.env.NOTION_TOKEN;
 // The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
 const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
 const POSTURE_DB = process.env.NOTION_POSTURE_DB || "43cd769fcf23810cb032cfcdf0560a89";
+const MOBILITY_DB = process.env.NOTION_MOBILITY_DB || "43cd769fcf23816ab13dc120662ae60a";
 const IDS = {
   bca: process.env.NOTION_BCA_DB,
   meas: process.env.NOTION_MEASUREMENTS_DB,
@@ -160,6 +161,36 @@ function postureCharts(rows) {
     return { title: name, unit: "% improved", points, decimals: 0, range: [0, 100], note: latest.status ? "Latest status: " + latest.status : "", keep: true };
   });
 }
+function readMobility(rows) {
+  return rows.map((r) => ({
+    test: textOf(r.properties["Test"]),
+    date: dateOf(r.properties["Date"]),
+    unit: r.properties["Unit"]?.select?.name ?? "",
+    left: num(r.properties["Left"]),
+    right: num(r.properties["Right"]),
+  })).filter((r) => r.test && r.date && (typeof r.left === "number" || typeof r.right === "number"));
+}
+// One card per test and unit (units are never mixed). Left and Right are two lines. Notes are never published.
+function mobilityCharts(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.test.toLowerCase() + "|" + (r.unit || "").toLowerCase();
+    if (!groups.has(k)) groups.set(k, { name: r.test, unit: r.unit, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  const units = new Map();
+  for (const g of groups.values()) units.set(g.name.toLowerCase(), (units.get(g.name.toLowerCase()) || 0) + 1);
+  return [...groups.values()].map(({ name, unit, rows }) => {
+    const mk = (side) => seriesFrom(rows.filter((r) => typeof r[side] === "number").map((r) => ({ date: r.date, v: { x: r[side] } })), "x");
+    const left = mk("left"), right = mk("right");
+    const u = unit || "value";
+    const m = { title: units.get(name.toLowerCase()) > 1 ? name + " (" + u + ")" : name, unit: u, decimals: u === "score 0-5" ? 0 : 1, keep: true };
+    if (u === "score 0-5") { m.range = [0, 5]; m.note = "Score 0-5: higher is better"; }
+    if (left.length && right.length) { m.points = left; m.label1 = "Left"; m.extra = [{ label: "Right", points: right }]; }
+    else m.points = left.length ? left : right;
+    return m;
+  });
+}
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -205,7 +236,12 @@ function sampleData() {
   for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
   const posture = [];
   for (let i = 0; i < 6; i++) { posture.push({ issue: "Neck - forward head", date: days(i * 14), status: i > 4 ? "Solved" : "On process", pct: 10 + i * 16 }); posture.push({ issue: "Shoulders - rounded shoulders", date: days(i * 14), status: "On process", pct: 5 + i * 9 }); }
-  return { body, meas, perf, heart, posture };
+  const mobility = [];
+  for (let i = 0; i < 5; i++) {
+    mobility.push({ test: "Wide sit", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: undefined });
+    mobility.push({ test: "Hip internal rotation", date: days(i * 14), unit: "degrees", left: 30 + i * 3, right: 26 + i * 4 });
+  }
+  return { body, meas, perf, heart, posture, mobility };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -371,6 +407,8 @@ for(const c of CHARTS){
     [...tabsEl.children].forEach((b,j)=>b.classList.toggle("on",j===i));
     if(!m.points.length){bd.innerHTML='<div class="u"></div><div class="none">No entries yet. Add this value in Notion and it will appear here.</div>';bd.querySelector(".u").textContent="Unit: "+m.unit;return;}
     const pts=m.points.map(([d,v])=>({x:Date.parse(d),y:v}));
+    const ex=(m.extra||[]).map((e)=>({label:e.label,pts:e.points.map(([d,v])=>({x:Date.parse(d),y:v}))}));
+    const allx=pts.concat(...ex.map((e)=>e.pts)).map((p)=>p.x);
     const last=pts[pts.length-1],first=pts[0];
     const diff=last.y-first.y;
     bd.innerHTML='<div class="top"><div class="u"></div><div><div class="big"><span></span><small></small></div><div class="d"></div></div></div><div class="note"></div><div class="cv"><canvas></canvas></div>';
@@ -378,13 +416,13 @@ for(const c of CHARTS){
     bd.querySelector(".big span").textContent=last.y.toFixed(m.decimals);
     bd.querySelector("small").textContent=m.unit;
     bd.querySelector(".d").textContent=pts.length>1?((diff>=0?"+":"")+diff.toFixed(m.decimals)+" "+m.unit+" since "+fmtD(first.x)):"First entry "+fmtD(first.x);
-    bd.querySelector(".note").textContent=m.note||"";
+    bd.querySelector(".note").textContent=[m.note||"",ex.length?"Left "+last.y.toFixed(m.decimals)+" · Right "+ex[0].pts[ex[0].pts.length-1].y.toFixed(m.decimals):""].filter(Boolean).join(" · ");
     const pad=pts.length===1?3*86400000:0;
     chart=new Chart(bd.querySelector("canvas"),{type:"line",
-      data:{datasets:[{data:pts,borderColor:ACCENT,backgroundColor:ACCENT+"22",fill:true,tension:.3,pointRadius:pts.length>25?0:3,pointBackgroundColor:ACCENT,borderWidth:2}]},
+      data:{datasets:[{label:m.label1||"",data:pts,borderColor:ACCENT,backgroundColor:ACCENT+"22",fill:!ex.length,tension:.3,pointRadius:pts.length>25?0:3,pointBackgroundColor:ACCENT,borderWidth:2}].concat(ex.map((e)=>({label:e.label,data:e.pts,borderColor:"#e8ecf1",backgroundColor:"#e8ecf122",fill:false,tension:.3,pointRadius:e.pts.length>25?0:3,pointBackgroundColor:"#e8ecf1",borderWidth:2,borderDash:[5,4]})))},
       options:{responsive:true,maintainAspectRatio:false,animation:false,
-        plugins:{legend:{display:false},tooltip:{callbacks:{title:(i)=>fmtD(i[0].parsed.x),label:(i)=>i.parsed.y.toFixed(m.decimals)+" "+m.unit}}},
-        scales:{x:{type:"linear",min:first.x-pad,max:last.x+pad,grid:{display:false},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10},callback:(v)=>fmtD(v)}},
+        plugins:{legend:{display:ex.length>0,labels:{color:"#9aa5b1",boxWidth:12,font:{size:10}}},tooltip:{callbacks:{title:(i)=>fmtD(i[0].parsed.x),label:(i)=>i.parsed.y.toFixed(m.decimals)+" "+m.unit}}},
+        scales:{x:{type:"linear",min:Math.min(...allx)-pad,max:Math.max(...allx)+pad,grid:{display:false},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10},callback:(v)=>fmtD(v)}},
                 y:{...(m.range?{min:m.range[0],max:m.range[1]}:{grace:"10%"}),grid:{color:"#1d232b"},ticks:{maxTicksLimit:4,color:"#6b7683",font:{size:10}},title:{display:true,text:m.unit,color:"#6b7683",font:{size:10}}}}}});
   };
   if(tabs.length>1)tabs.forEach((m,i)=>{const b=document.createElement("button");b.textContent=m.label;b.onclick=()=>show(i);tabsEl.appendChild(b);});
@@ -403,13 +441,15 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [], posture = [];
-  if (SAMPLE) ({ body, meas, perf, heart, posture } = sampleData());
+  let body, meas, perf, heart = [], posture = [], mobility = [];
+  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
+    try { mobility = readMobility(await fetchAllRows(MOBILITY_DB)); }
+    catch (e) { console.warn("Mobility tracker table not readable (is it shared with the integration?):", e.message); }
     try { posture = readPosture(await fetchAllRows(POSTURE_DB)); }
     catch (e) { console.warn("Posture tracker table not readable (is it shared with the integration?):", e.message); }
   }
@@ -419,6 +459,7 @@ async function main() {
     "body-measurements": measCharts(body, meas),
     ...ps,
   };
+  byId["flexibility-mobility"] = [...mobilityCharts(mobility), ...ps["flexibility-mobility"]];
   byId.posture = [...postureCharts(posture), ...ps.posture];
   byId.cardiovascular = [...heartCharts(heart), ...ps.cardiovascular];
 
