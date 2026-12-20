@@ -41,6 +41,7 @@ const TOKEN = process.env.NOTION_TOKEN;
 // The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
 const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
 const POSTURE_DB = process.env.NOTION_POSTURE_DB || "43cd769fcf23810cb032cfcdf0560a89";
+const STRENGTH_DB = process.env.NOTION_STRENGTH_DB || "43cd769fcf238124abbae2f1ddbed974";
 const ENDURANCE_DB = process.env.NOTION_ENDURANCE_DB || "43cd769fcf2381e38be6f0ebc57ae43b";
 const CARDIO_DB = process.env.NOTION_CARDIO_DB || "43cd769fcf2381ad9bbeefc394b45e55";
 const COND_DB = process.env.NOTION_COND_DB || "43cd769fcf2381e5bd7bc5065a02c4a2";
@@ -358,6 +359,46 @@ function enduranceCharts(rows) {
     return { title: name, keep: true, tabs: tabs.filter((t) => t.points.length) };
   }).filter((c) => c.tabs.length);
 }
+function readStrength(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return { test: textOf(p["Exercise"]), date: dateOf(p["Date"]), side: (p["Side"]?.select?.name ?? "").toLowerCase(), load: num(p["Load (kg)"]), reps: num(p["Reps"]), sets: num(p["Sets"]) };
+  }).filter((r) => r.test && r.date && isN(r.load) && r.load > 0);
+}
+// One card per exercise with tab buttons: Load, Est. 1RM (Epley, 1-10 reps), Relative strength (1RM / body weight), Volume (sets x reps x load).
+// Side Left/Right rows become two lines on the same card. Notes are never published.
+function strengthCharts(rows, body) {
+  const bw = seriesFrom(body, "Body weight (kg)");
+  const bwOn = (d) => { let last = null; for (const [bd, v] of bw) { if (bd <= d) last = v; else break; } return last ?? (bw[0]?.[1] ?? null); };
+  const e1rm = (r) => (isN(r.reps) && r.reps === 1 ? r.load : isN(r.reps) && r.reps >= 2 && r.reps <= 10 ? r.load * (1 + r.reps / 30) : null);
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.test.toLowerCase();
+    if (!groups.has(k)) groups.set(k, { name: r.test, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  return [...groups.values()].map(({ name, rows }) => {
+    const ser = (list, fn) => seriesFrom(list.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => isN(r.v.x) && isFinite(r.v.x)), "x");
+    const left = rows.filter((r) => r.side === "left"), right = rows.filter((r) => r.side === "right");
+    const rest = rows.filter((r) => r.side !== "left" && r.side !== "right");
+    const sided = left.length && right.length;
+    const tab = (label, unit, decimals, note, fn) => {
+      const t = { label, unit, decimals, note };
+      if (sided) {
+        t.points = ser(left, fn); t.label1 = "Left"; t.extra = [{ label: "Right", points: ser(right, fn) }];
+        if (!t.points.length || !t.extra[0].points.length) { t.points = ser(left.concat(right, rest), fn); delete t.extra; delete t.label1; }
+      } else t.points = ser(rows, fn);
+      return t;
+    };
+    const tabs = [
+      tab("Load", "kg", 1, "Weight lifted. Higher is better", (r) => r.load),
+      tab("Est. 1RM", "kg", 1, "Estimate (Epley formula) from sets of 1 to 10 reps, not a tested max", e1rm),
+      tab("Relative strength", "x body weight", 2, "Est. 1RM divided by your body weight on that date (from Body BCA)", (r) => { const w = bwOn(r.date), m = e1rm(r); return m && w ? m / w : null; }),
+      tab("Volume", "kg (sets x reps x load)", 0, "Sets x reps x load. Needs Sets filled in", (r) => (isN(r.sets) && r.sets > 0 && isN(r.reps) ? r.sets * r.reps * r.load : null)),
+    ];
+    return { title: name, keep: true, tabs: tabs.filter((t) => t.points.length) };
+  }).filter((c) => c.tabs.length);
+}
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -403,12 +444,15 @@ function sampleData() {
   for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
   const posture = [];
   for (let i = 0; i < 6; i++) { posture.push({ issue: "Neck - forward head", date: days(i * 14), status: i > 4 ? "Solved" : "On process", pct: 10 + i * 16 }); posture.push({ issue: "Shoulders - rounded shoulders", date: days(i * 14), status: "On process", pct: 5 + i * 9 }); }
-  const endur = [];
+  const endur = [], strength = [];
   for (let i = 0; i < 6; i++) {
     endur.push({ test: "Push-ups to failure", date: days(i * 14), reps: 25 + i * 3 });
     endur.push({ test: "Bench press max reps", date: days(i * 14), reps: 12 + i, load: 60 + i * 2.5 });
     endur.push({ test: "Curl-ups in 60 sec", date: days(i * 14), reps: 35 + i * 2 });
     endur.push({ test: "Wall sit", date: days(i * 14), hold: 60 + i * 10 });
+    strength.push({ test: "Back squat", date: days(i * 14), side: "", load: 60 + i * 5, reps: 5, sets: 3 });
+    strength.push({ test: "Grip strength", date: days(i * 14), side: "left", load: 40 + i, reps: undefined, sets: undefined });
+    strength.push({ test: "Grip strength", date: days(i * 14), side: "right", load: 43 + i, reps: undefined, sets: undefined });
     endur.push({ test: "Single-leg calf raise", date: days(i * 14), side: "left", reps: 20 + i * 2 });
     endur.push({ test: "Single-leg calf raise", date: days(i * 14), side: "right", reps: 18 + i * 3 });
   }
@@ -443,7 +487,7 @@ function sampleData() {
     mobility.push({ test: "Wide sit", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: undefined });
     mobility.push({ test: "Hip internal rotation", date: days(i * 14), unit: "degrees", left: 30 + i * 3, right: 26 + i * 4 });
   }
-  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur };
+  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -651,13 +695,15 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [];
-  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur } = sampleData());
+  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [];
+  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
+    try { strength = readStrength(await fetchAllRows(STRENGTH_DB)); }
+    catch (e) { console.warn("Strength tracker table not readable (is it shared with the integration?):", e.message); }
     try { endur = readEndurance(await fetchAllRows(ENDURANCE_DB)); }
     catch (e) { console.warn("Endurance tracker table not readable (is it shared with the integration?):", e.message); }
     try { cardio = readCardio(await fetchAllRows(CARDIO_DB)); }
@@ -688,6 +734,7 @@ async function main() {
     ...ps,
   };
   byId["movement-skills"] = [...screenCard(screen), ...mobilityCharts(skill), ...ps["movement-skills"]];
+  byId["muscular-strength"] = [...strengthCharts(strength, body), ...ps["muscular-strength"]];
   byId["muscular-endurance"] = [...enduranceCharts(endur), ...ps["muscular-endurance"]];
   byId["core-tracker"] = mobilityCharts(core);
   byId["core-mcgill"] = mcgillCard(mcgill);
