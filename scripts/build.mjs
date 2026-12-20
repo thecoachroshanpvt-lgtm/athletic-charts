@@ -513,11 +513,12 @@ function sidedCharts(rows, specs) {
   }).filter((c) => c.tabs.length);
 }
 const SCORE_TAB = { key: "score", label: "Score", unit: "score 0-5", decimals: 0, range: [0, 5], note: "Score 0-5: higher is better" };
-const SKILL_FIELDS = { hold: "Hold time (sec)", reps: "Reps", score: "Score (0-5)" };
+const SKILL_FIELDS = { hold: "Hold time (sec)", reps: "Reps", quality: "Quality (0-10)", level: "Level" };
 const SKILL_TABS = [
   { key: "hold", label: "Hold time", unit: "sec", decimals: 0, note: "Higher is better" },
   { key: "reps", label: "Reps", unit: "reps", decimals: 0, note: "Higher is better" },
-  SCORE_TAB,
+  { key: "quality", label: "Quality", unit: "score 0-10", decimals: 0, range: [0, 10], note: "Quality 0-10: higher is better" },
+  { key: "level", label: "Level", unit: "step", decimals: 0, note: "Step on the progression ladder" },
 ];
 const BALANCE_FIELDS = { hold: "Hold time (sec)", reach: "Reach distance (cm)", errors: "Errors", score: "Score (0-5)" };
 const BALANCE_TABS = [
@@ -616,7 +617,7 @@ function sampleData() {
   }
   const skill = [], screen = [];
   for (let i = 0; i < 6; i++) {
-    skill.push({ test: "Handstand hold", date: days(i * 14), side: "both", hold: 5 + i * 4 });
+    skill.push({ test: "Handstand hold", date: days(i * 14), side: "both", hold: 5 + i * 4, level: 1 + Math.floor(i / 2), quality: 4 + i });
     skill.push({ test: "Pistol squat", date: days(i * 14), side: "left", reps: i });
     skill.push({ test: "Pistol squat", date: days(i * 14), side: "right", reps: Math.max(0, i - 1) });
     screen.push({ date: days(i * 14), "Deep squat": Math.min(3, 1 + (i > 2 ? 1 : 0)), "Hurdle step L": 2, "Hurdle step R": i > 3 ? 2 : 1, "In-line lunge L": 2, "In-line lunge R": 2, "Shoulder mobility L": 2, "Shoulder mobility R": i > 1 ? 2 : 1, "Straight-leg raise L": 2, "Straight-leg raise R": 2, "Trunk stability push-up": i > 4 ? 3 : 2, "Rotary stability L": 2, "Rotary stability R": 2 });
