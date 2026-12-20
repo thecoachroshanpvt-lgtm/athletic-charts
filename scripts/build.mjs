@@ -176,11 +176,20 @@ function measCharts(body, meas) {
   const names = new Set();
   for (const r of [...body, ...meas]) for (const k of Object.keys(r.v)) if (/\((in|cm)\)\s*$/i.test(k)) names.add(k);
   const order = (k) => { const i = CIRC.findIndex((c) => k.toLowerCase().startsWith(c.toLowerCase())); return i < 0 ? 99 : i; };
-  return [...names].sort((a, b) => order(a) - order(b) || a.localeCompare(b)).map((k) => {
+  const list = [...names].sort((a, b) => order(a) - order(b) || a.localeCompare(b)).map((k) => {
     const m = new Map(seriesFrom(body, k));
     for (const [d, v] of seriesFrom(meas, k)) m.set(d, v);
     return { title: cleanLabel(k), unit: unitOf(k), points: sortPts([...m]), decimals: 1 };
   });
+  // Waist-to-hip ratio (waist / hips from the same date)
+  const find = (t) => list.find((c) => c.title.toLowerCase() === t);
+  const waist = find("waist"), hips = find("hips") || find("hip");
+  if (waist && hips) {
+    const hm = new Map(hips.points);
+    const pts = waist.points.filter(([d]) => hm.get(d) > 0).map(([d, v]) => [d, Math.round((v / hm.get(d)) * 1000) / 1000]);
+    list.push({ title: "Waist-to-hip ratio", unit: "ratio", points: pts, decimals: 2, note: "Waist ÷ hips, using entries from the same date" });
+  }
+  return list;
 }
 
 function pickSection(testName, type) {
@@ -241,7 +250,7 @@ function page(sec, charts, updated) {
   const payload = JSON.stringify(charts).replace(/</g, "\\u003c");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>${esc(sec.title)}</title>
+<meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>${esc(sec.title)}</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#0b0d10;color:#e8ecf1;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;padding:20px}
@@ -257,6 +266,7 @@ h1{font-size:15px;letter-spacing:.14em;text-transform:uppercase;margin:0;font-we
 .up{color:${sec.accent}}
 .cv{position:relative;height:150px;margin-top:10px}
 .note{font-size:10.5px;color:#6b7683;margin:2px 0 4px}
+.none{color:#6b7683;font-size:12px;border:1px dashed #2a323c;border-radius:10px;padding:34px 12px;margin:12px 0 8px;text-align:center}
 .empty{color:#6b7683;font-size:13px;border:1px dashed #2a323c;border-radius:14px;padding:28px;text-align:center}
 </style></head><body>
 <header><h1><span class="num">${String(sec.n).padStart(2, "0")}</span> &nbsp;${esc(sec.title)}</h1><span class="upd">Updated ${esc(updated)}</span></header>
@@ -267,9 +277,10 @@ const fmtD=(ms)=>new Date(ms).toLocaleDateString("en-GB",{day:"numeric",month:"s
 const g=document.getElementById("g");
 if(!CHARTS.length){g.outerHTML='<div class="empty">No entries for this section yet. Add records in Notion and they appear here after the next update.</div>';}
 for(const c of CHARTS){
+  const card=document.createElement("div");card.className="card";
+  if(!c.points.length){card.innerHTML='<div class="t"></div><div class="u"></div><div class="none">No entries yet. Add this value in Notion and it will appear here.</div>';card.querySelector(".t").textContent=c.title;card.querySelector(".u").textContent="Unit: "+c.unit;g.appendChild(card);continue;}
   const pts=c.points.map(([d,v])=>({x:Date.parse(d),y:v}));
   const last=pts[pts.length-1],first=pts[0];
-  const card=document.createElement("div");card.className="card";
   const diff=last.y-first.y;
   const dTxt=pts.length>1?((diff>=0?"+":"")+diff.toFixed(c.decimals)+" "+c.unit+" since "+fmtD(first.x)):"First entry "+fmtD(first.x);
   card.innerHTML='<div class="top"><div><div class="t"></div><div class="u"></div></div><div><div class="big">'+last.y.toFixed(c.decimals)+'<small></small></div><div class="d"></div></div></div>'+(c.note?'<div class="note"></div>':'')+'<div class="cv"><canvas></canvas></div>';
@@ -317,7 +328,8 @@ async function main() {
     movement: ps.movement,
   };
   // remove charts with no data
-  for (const k of Object.keys(byId)) byId[k] = byId[k].filter((c) => c.points.length);
+  // Body sections always show every card (empty ones say "No entries yet"); test sections only show tests you have logged.
+  for (const k of Object.keys(byId)) if (k !== "body-composition" && k !== "body-measurements") byId[k] = byId[k].filter((c) => c.points.length);
 
   const secret = process.env.SECRET_FOLDER || config.secretFolder;
   if (!SAMPLE && (!/^[A-Za-z0-9_-]{12,}$/.test(secret) || secret.startsWith("REPLACE"))) {
