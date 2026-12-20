@@ -41,6 +41,7 @@ const TOKEN = process.env.NOTION_TOKEN;
 // The Heart & Cardio health table id is not a secret, so it is built in (override with NOTION_HEART_DB if you ever rebuild that table).
 const HEART_DB = process.env.NOTION_HEART_DB || "43cd769fcf23812a9970dc5f7c4af92b";
 const POSTURE_DB = process.env.NOTION_POSTURE_DB || "43cd769fcf23810cb032cfcdf0560a89";
+const POWER_DB = process.env.NOTION_POWER_DB || "43cd769fcf23814897f9d7a1c570c4df";
 const SAQ_DB = process.env.NOTION_SAQ_DB || "43cd769fcf238143bc4af4ce0d48c488";
 const STRENGTH_DB = process.env.NOTION_STRENGTH_DB || "43cd769fcf238124abbae2f1ddbed974";
 const ENDURANCE_DB = process.env.NOTION_ENDURANCE_DB || "43cd769fcf2381e38be6f0ebc57ae43b";
@@ -437,6 +438,45 @@ function saqCharts(rows) {
     return { title: name, keep: true, tabs: tabs.filter((t) => t.points.length) };
   }).filter((c) => c.tabs.length);
 }
+function readPower(rows) {
+  return rows.map((r) => {
+    const p = r.properties;
+    return { test: textOf(p["Test"]), date: dateOf(p["Date"]), side: (p["Side"]?.select?.name ?? "").toLowerCase(), h: num(p["Jump height (cm)"]), d: num(p["Jump distance (cm)"]), t: num(p["Throw distance (m)"]), w: num(p["Power (watts)"]), gct: num(p["Ground contact time (sec)"]) };
+  }).filter((r) => r.test && r.date && [r.h, r.d, r.t, r.w].some(isN));
+}
+// One card per test with tab buttons for what you filled: Jump height, Jump distance, Throw distance, Power, RSI (height m / contact sec).
+// Side Left/Right rows become two lines on the same card (Both or empty = normal). Notes are never published.
+function powerCharts(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.test.toLowerCase();
+    if (!groups.has(k)) groups.set(k, { name: r.test, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  const pos = (v) => (isN(v) && v > 0 ? v : null);
+  return [...groups.values()].map(({ name, rows }) => {
+    const ser = (list, fn) => seriesFrom(list.map((r) => ({ date: r.date, v: { x: fn(r) } })).filter((r) => isN(r.v.x) && isFinite(r.v.x)), "x");
+    const left = rows.filter((r) => r.side === "left"), right = rows.filter((r) => r.side === "right");
+    const rest = rows.filter((r) => r.side !== "left" && r.side !== "right");
+    const sided = left.length && right.length;
+    const tab = (label, unit, decimals, note, fn) => {
+      const t = { label, unit, decimals, note };
+      if (sided) {
+        t.points = ser(left, fn); t.label1 = "Left"; t.extra = [{ label: "Right", points: ser(right, fn) }];
+        if (!t.points.length || !t.extra[0].points.length) { t.points = ser(left.concat(right, rest), fn); delete t.extra; delete t.label1; }
+      } else t.points = ser(rows, fn);
+      return t;
+    };
+    const tabs = [
+      tab("Jump height", "cm", 1, "Higher is better", (r) => pos(r.h)),
+      tab("Jump distance", "cm", 0, "Higher is better", (r) => pos(r.d)),
+      tab("Throw distance", "m", 2, "Higher is better", (r) => pos(r.t)),
+      tab("Power", "watts", 0, "Higher is better", (r) => pos(r.w)),
+      tab("RSI", "m/s", 2, "Reactive strength index: jump height (m) divided by ground contact time (sec). Higher is better", (r) => (pos(r.h) && pos(r.gct) ? r.h / 100 / r.gct : null)),
+    ];
+    return { title: name, keep: true, tabs: tabs.filter((t) => t.points.length) };
+  }).filter((c) => c.tabs.length);
+}
 function readPerf(rows) {
   return rows
     .map((r) => {
@@ -482,12 +522,17 @@ function sampleData() {
   for (let i = 0; i < 12; i++) heart.push({ date: days(i * 10), v: { "Resting heart rate (bpm)": 62 - i * 0.4, "Heart rate recovery (bpm)": 24 + i, "VO2 max (ml/kg/min)": 44 + i * 0.3, "Max heart rate (bpm)": 190 } });
   const posture = [];
   for (let i = 0; i < 6; i++) { posture.push({ issue: "Neck - forward head", date: days(i * 14), status: i > 4 ? "Solved" : "On process", pct: 10 + i * 16 }); posture.push({ issue: "Shoulders - rounded shoulders", date: days(i * 14), status: "On process", pct: 5 + i * 9 }); }
-  const endur = [], strength = [], saq = [];
+  const endur = [], strength = [], saq = [], power = [];
   for (let i = 0; i < 6; i++) {
     endur.push({ test: "Push-ups to failure", date: days(i * 14), reps: 25 + i * 3 });
     endur.push({ test: "Bench press max reps", date: days(i * 14), reps: 12 + i, load: 60 + i * 2.5 });
     endur.push({ test: "Curl-ups in 60 sec", date: days(i * 14), reps: 35 + i * 2 });
     endur.push({ test: "Wall sit", date: days(i * 14), hold: 60 + i * 10 });
+    power.push({ test: "Countermovement jump", date: days(i * 14), side: "both", h: 35 + i });
+    power.push({ test: "Depth jump", date: days(i * 14), side: "both", h: 30 + i, gct: 0.25 - i * 0.01 });
+    power.push({ test: "Single-leg hop for distance", date: days(i * 14), side: "left", d: 180 + i * 4 });
+    power.push({ test: "Single-leg hop for distance", date: days(i * 14), side: "right", d: 172 + i * 6 });
+    power.push({ test: "Med ball chest throw 3 kg", date: days(i * 14), side: "both", t: 7 + i * 0.2 });
     saq.push({ test: "20 m sprint", date: days(i * 14), sec: 3.5 - i * 0.04, m: 20 });
     saq.push({ test: "505 change-of-direction", date: days(i * 14), side: "left", sec: 2.5 - i * 0.03 });
     saq.push({ test: "505 change-of-direction", date: days(i * 14), side: "right", sec: 2.6 - i * 0.04 });
@@ -530,7 +575,7 @@ function sampleData() {
     mobility.push({ test: "Wide sit", date: days(i * 14), unit: "score 0-5", left: Math.min(5, 1 + i), right: undefined });
     mobility.push({ test: "Hip internal rotation", date: days(i * 14), unit: "degrees", left: 30 + i * 3, right: 26 + i * 4 });
   }
-  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq };
+  return { body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power };
 }
 
 // ---------- 4. Build charts (one chart = one measurement = one unit) ----------
@@ -738,13 +783,15 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 
 // ---------- 6. Run ----------
 async function main() {
-  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [];
-  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq } = sampleData());
+  let body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
+  if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power } = sampleData());
   else {
     if (!TOKEN || !IDS.bca || !IDS.meas || !IDS.perf) throw new Error("Missing NOTION_TOKEN or one of the 3 database IDs (see SETUP.md).");
     [body, meas, perf] = [readBody(await fetchAllRows(IDS.bca)), readMeas(await fetchAllRows(IDS.meas)), readPerf(await fetchAllRows(IDS.perf))];
     try { heart = readHeart(await fetchAllRows(HEART_DB)); }
     catch (e) { console.warn("Heart & Cardio health table not readable (is it shared with the integration?):", e.message); }
+    try { power = readPower(await fetchAllRows(POWER_DB)); }
+    catch (e) { console.warn("Power tracker table not readable (is it shared with the integration?):", e.message); }
     try { saq = readSaq(await fetchAllRows(SAQ_DB)); }
     catch (e) { console.warn("SAQ tracker table not readable (is it shared with the integration?):", e.message); }
     try { strength = readStrength(await fetchAllRows(STRENGTH_DB)); }
@@ -779,6 +826,7 @@ async function main() {
     ...ps,
   };
   byId["movement-skills"] = [...screenCard(screen), ...mobilityCharts(skill), ...ps["movement-skills"]];
+  byId.power = [...powerCharts(power), ...ps.power];
   byId.saq = [...saqCharts(saq), ...ps.saq];
   byId["muscular-strength"] = [...strengthCharts(strength, body), ...ps["muscular-strength"]];
   byId["muscular-endurance"] = [...enduranceCharts(endur), ...ps["muscular-endurance"]];
