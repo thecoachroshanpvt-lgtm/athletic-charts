@@ -1335,27 +1335,38 @@ async function childBlocks(id) {
   do { const r = await notion(`/v1/blocks/${id}/children?page_size=100${cursor ? "&start_cursor=" + cursor : ""}`); out = out.concat(r.results); cursor = r.has_more ? r.next_cursor : undefined; } while (cursor);
   return out;
 }
-async function findHub(id, depth = 0) {
+// like childBlocks, but also looks inside callouts, columns and toggles (pages and tables are often placed inside them)
+const CONTAINERS = new Set(["callout", "column_list", "column", "toggle", "quote", "synced_block"]);
+async function deepBlocks(id, depth = 0) {
+  let out = [];
   for (const b of await childBlocks(id)) {
-    if (b.type !== "child_page") continue;
-    if (b.child_page.title === "BCA & Performance") return b.id;
-    if (depth < 2) { const h = await findHub(b.id, depth + 1); if (h) return h; }
+    out.push(b);
+    if (b.has_children && CONTAINERS.has(b.type) && depth < 4) out = out.concat(await deepBlocks(b.id, depth + 1));
   }
+  return out;
+}
+async function findHub(id, depth = 0) {
+  const kids = (await deepBlocks(id)).filter((b) => b.type === "child_page");
+  for (const b of kids) if (b.child_page.title === "BCA & Performance") return b.id;
+  if (depth < 2) for (const b of kids) { const h = await findHub(b.id, depth + 1); if (h) return h; }
   return null;
 }
 async function readClientTrackers(athleteRowId) {
   const hub = await findHub(athleteRowId);
-  if (!hub) return null;
+  if (!hub) { console.warn("No BCA & Performance page found for client row", athleteRowId); return null; }
   const d = {};
   for (const k of Object.values(TRK)) d[k[0]] = [];
-  for (const box of (await childBlocks(hub)).filter((b) => b.type === "child_page")) {
-    for (const b of await childBlocks(box.id)) {
+  let found = 0;
+  for (const box of (await deepBlocks(hub)).filter((b) => b.type === "child_page")) {
+    for (const b of await deepBlocks(box.id)) {
       if (b.type !== "child_database") continue;
       const t = TRK[b.child_database.title];
       if (!t) continue;
+      found++;
       try { d[t[0]] = t[1](await fetchAllRows(b.id)); } catch (e) { console.warn("Client table not readable:", b.child_database.title, e.message); }
     }
   }
+  console.log("Client", athleteRowId, "- test tables found:", found);
   return d;
 }
 function clientTrackerCharts(d) {
