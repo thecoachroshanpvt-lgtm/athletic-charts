@@ -1238,37 +1238,38 @@ function clientSections(c) {
   const wk = new Map();
   for (const s of c.sess) if (s.done) { const w = weekStart(s.d); wk.set(w, (wk.get(w) ?? 0) + 1); }
   const train = [];
-  if (wk.size) train.push({ title: "Sessions completed per week", unit: "sessions", dec: 0, bar: true, series: [S("Sessions", "#529cca", [...wk].sort((a, b) => (a[0] < b[0] ? -1 : 1)))] });
+  if (wk.size) train.push({ key: "training", title: "Sessions completed per week", unit: "sessions", dec: 0, bar: true, series: [S("Sessions", "#529cca", [...wk].sort((a, b) => (a[0] < b[0] ? -1 : 1)))] });
   const rpe = line(c.sess.filter((s) => s.done), "rpe");
-  if (rpe.length) train.push({ title: "Session effort (RPE)", unit: "out of 10", dec: 1, min: 0, max: 10, series: [S("RPE", "#ffa344", rpe)] });
+  if (rpe.length) train.push({ key: "training", title: "Session effort (RPE)", unit: "out of 10", dec: 1, min: 0, max: 10, series: [S("RPE", "#ffa344", rpe)] });
   out.push({ name: "Training", cards: train });
   const chk = [];
-  const sl = line(c.checkins, "sleep"); if (sl.length) chk.push({ title: "Sleep", unit: "hours", dec: 1, min: 0, max: 12, series: [S("Sleep", "#9a6dd7", sl)] });
+  const sl = line(c.checkins, "sleep"); if (sl.length) chk.push({ key: "sleep", title: "Sleep", unit: "hours", dec: 1, min: 0, max: 12, series: [S("Sleep", "#9a6dd7", sl)] });
   const mo = line(c.checkins, "mood"), en = line(c.checkins, "energy");
-  if (mo.length || en.length) chk.push({ title: "Mood and energy", unit: "out of 5", dec: 1, min: 0, max: 5, series: [S("Mood", "#ffdc49", mo), S("Energy", "#ffa344", en)].filter((s) => s.pts.length) });
-  const so = line(c.checkins, "sore"); if (so.length) chk.push({ title: "Soreness", unit: "out of 5", dec: 1, min: 0, max: 5, series: [S("Soreness", "#e255a1", so)] });
+  if (mo.length) chk.push({ key: "mood", title: "Mood", unit: "out of 5", dec: 1, min: 0, max: 5, series: [S("Mood", "#ffdc49", mo)] });
+  if (en.length) chk.push({ key: "energy", title: "Energy", unit: "out of 5", dec: 1, min: 0, max: 5, series: [S("Energy", "#ffa344", en)] });
+  const so = line(c.checkins, "sore"); if (so.length) chk.push({ key: "sleep", title: "Soreness", unit: "out of 5", dec: 1, min: 0, max: 5, series: [S("Soreness", "#e255a1", so)] });
   out.push({ name: "Daily check-in", cards: chk });
   const body = [];
   const wt = [...line(c.assess, "weight"), ...line(c.checkins, "weight")].sort((a, b) => (a[0] < b[0] ? -1 : 1));
-  if (wt.length) body.push({ title: "Body weight", unit: "kg", dec: 1, series: [S("Weight", "#529cca", wt)] });
-  const fat = line(c.assess, "fat"); if (fat.length) body.push({ title: "Body fat", unit: "%", dec: 1, series: [S("Body fat", "#ff7369", fat)] });
+  if (wt.length) body.push({ key: "bca", title: "Body weight", unit: "kg", dec: 1, series: [S("Weight", "#529cca", wt)] });
+  const fat = line(c.assess, "fat"); if (fat.length) body.push({ key: "bca", title: "Body fat", unit: "%", dec: 1, series: [S("Body fat", "#ff7369", fat)] });
   const ln = line(c.assess, "lean"), sm = line(c.assess, "smm");
-  if (ln.length || sm.length) body.push({ title: "Lean and muscle mass", unit: "kg", dec: 1, series: [S("Lean mass", "#4dab9a", ln), S("Skeletal muscle", "#9a6dd7", sm)].filter((s) => s.pts.length) });
-  const wa = line(c.assess, "waist"); if (wa.length) body.push({ title: "Waist", unit: "cm", dec: 1, series: [S("Waist", "#ffa344", wa)] });
+  if (ln.length || sm.length) body.push({ key: "bca", title: "Lean and muscle mass", unit: "kg", dec: 1, series: [S("Lean mass", "#4dab9a", ln), S("Skeletal muscle", "#9a6dd7", sm)].filter((s) => s.pts.length) });
+  const wa = line(c.assess, "waist"); if (wa.length) body.push({ key: "bca", title: "Waist", unit: "cm", dec: 1, series: [S("Waist", "#ffa344", wa)] });
   out.push({ name: "Body (BCA)", cards: body });
   const byTest = new Map();
   for (const p of c.perf) { const k = p.test + "|" + p.unit; if (!byTest.has(k)) byTest.set(k, { test: p.test, unit: p.unit, pts: [] }); byTest.get(k).pts.push([p.d, p.v]); }
-  const perf = [...byTest.values()].sort((a, b) => (a.test < b.test ? -1 : 1)).map((t) => ({ title: t.test, unit: t.unit || "", dec: 1, series: [S(t.test, "#4dab9a", t.pts.sort((a, b) => (a[0] < b[0] ? -1 : 1)))] }));
+  const perf = [...byTest.values()].sort((a, b) => (a.test < b.test ? -1 : 1)).map((t) => ({ key: "performance", title: t.test, unit: t.unit || "", dec: 1, series: [S(t.test, "#4dab9a", t.pts.sort((a, b) => (a[0] < b[0] ? -1 : 1)))] }));
   out.push({ name: "Performance tests", cards: perf });
   return out.filter((s) => s.cards.length);
 }
-function clientPage(c, missing, updated) {
-  const secs = clientSections(c);
+function clientPage(c, missing, updated, only) {
+  const secs = clientSections(c).map((x) => ({ ...x, cards: only ? x.cards.filter((k) => only.includes(k.key)) : x.cards })).filter((x) => x.cards.length);
   const payload = JSON.stringify(secs).replace(/</g, "\\u003c");
   const warn = missing.length ? `<div class="w">Cannot read: <b>${missing.map(esc).join(", ")}</b>. In Notion, open COACH OS, tap ••• then Connections, and add Athletic Charts.</div>` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>Client ATH-${c.n}</title>
+<meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>Client ATH-${c.n}${only ? " · " + only.join(", ") : ""}</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <style>
 :root{--bg:#191919;--tx:rgba(255,255,255,.81);--mu:rgba(255,255,255,.46);--ln:rgba(255,255,255,.094);--wbg:rgba(255,163,68,.12)}
@@ -1291,7 +1292,7 @@ const S=${payload};
 const cs=getComputedStyle(document.documentElement),mu=cs.getPropertyValue("--mu").trim(),ln=cs.getPropertyValue("--ln").trim();
 const fmt=(s)=>{const d=new Date(s+"T00:00:00Z");return d.getUTCDate()+" "+d.toLocaleString("en",{month:"short",timeZone:"UTC"});};
 const root=document.getElementById("root");
-if(!S.length){root.innerHTML='<div class="e">No numbers for this client yet. Add check-ins, assessments, tests or sessions in Notion and this page fills in.</div>';}
+if(!S.length){root.innerHTML='<div class="e">No numbers yet. Add them in Notion and this graph fills in.</div>';}
 S.forEach((sec)=>{
   const h=document.createElement("h2");h.textContent=sec.name;root.appendChild(h);
   const g=document.createElement("div");g.className="g";root.appendChild(g);
@@ -1409,7 +1410,10 @@ async function main() {
   const updated = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
   writeFileSync(join(dir, "index.html"), indexPage(updated));
   for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : s.id === "streaks" ? streaksPage(s, streaks, todayIso, updated) : s.tracker ? trackerPage(s, trackerDays(habitRows, s.tracker.key), updated) : page(s, byId[s.id], updated));
-  for (const c of clientData.list) writeFileSync(join(dir, `client-${c.n}.html`), clientPage(c, clientData.missing, updated));
+  for (const c of clientData.list) {
+    writeFileSync(join(dir, `client-${c.n}.html`), clientPage(c, clientData.missing, updated));
+    for (const k of ["training", "sleep", "mood", "energy", "bca", "performance"]) writeFileSync(join(dir, `client-${c.n}-${k}.html`), clientPage(c, clientData.missing, updated, [k]));
+  }
   console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "), `nutrition days=${nutriDays.length}`);
 }
 main().catch((e) => { console.error("BUILD FAILED:", e.message); process.exit(1); });
