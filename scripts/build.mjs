@@ -1212,8 +1212,8 @@ async function readClients() {
     for (const r of rows) for (const id of relIds(r.properties["Athlete"])) { const c = clients.get(id); if (c) fn(c, r.properties); }
   };
   await each(CHECKINS_DB, "Client check-ins", (c, p) => { const d = dateOf(p["Date"]); if (d) c.checkins.push({ d, sleep: num(p["Sleep (h)"]), mood: num(p["Mood (1-5)"]), energy: num(p["Energy (1-5)"]), sore: num(p["Soreness (1-5)"]), weight: num(p["Body weight (kg)"]) }); });
-  await each(ASSESS_DB, "Assessments", (c, p) => { const d = dateOf(p["Assessment Date"]); if (d) c.assess.push({ d, weight: num(p["Body Weight"]), fat: num(p["Body Fat Percentage"]), lean: num(p["Lean Body Mass"]), smm: num(p["Skeletal Muscle Mass"]), waist: num(p["Waist Circumference"]) }); });
-  await each(PERFLOG_DB, "Performance Log", (c, p) => { const d = dateOf(p["Test Date"]); const t = textOf(p["Test Name"]) || textOf(p["Record Name"]); if (d && t && isN(num(p["Result"]))) c.perf.push({ d, test: t, unit: p["Unit"]?.select?.name || "", v: num(p["Result"]) }); });
+  await each(ASSESS_DB, "Assessments", (c, p) => { const d = dateOf(p["Assessment Date"]); if (d) c.assess.push({ d, weight: num(p["Body Weight"]), fat: num(p["Body Fat Percentage"]), lean: num(p["Lean Body Mass"]), smm: num(p["Skeletal Muscle Mass"]), waist: num(p["Waist Circumference"]), chest: num(p["Chest Circumference"]), hip: num(p["Hip Circumference"]), thigh: num(p["Thigh Circumference"]), arm: num(p["Arm Circumference"]), mscore: num(p["Movement Score (1-5)"]), mpat: p["Movement Pattern"]?.select?.name || "" }); });
+  await each(PERFLOG_DB, "Performance Log", (c, p) => { const d = dateOf(p["Test Date"]); const t = textOf(p["Test Name"]) || textOf(p["Record Name"]); if (d && t && isN(num(p["Result"]))) c.perf.push({ d, test: t, unit: p["Unit"]?.select?.name || "", v: num(p["Result"]), cat: p["Performance Category"]?.select?.name || "" }); });
   await each(CLIENT_SESS_DB, "Daily Sessions", (c, p) => { const d = dateOf(p["Session Date"]); if (d) c.sess.push({ d, done: p["Session Status"]?.select?.name === "Completed", rpe: num(p["Session RPE"]) }); });
   return { list: [...clients.values()].sort((a, b) => a.n - b.n), missing: miss };
 }
@@ -1257,14 +1257,21 @@ function clientSections(c) {
   if (ln.length || sm.length) body.push({ key: "bca", title: "Lean and muscle mass", unit: "kg", dec: 1, series: [S("Lean mass", "#4dab9a", ln), S("Skeletal muscle", "#9a6dd7", sm)].filter((s) => s.pts.length) });
   const wa = line(c.assess, "waist"); if (wa.length) body.push({ key: "bca", title: "Waist", unit: "cm", dec: 1, series: [S("Waist", "#ffa344", wa)] });
   out.push({ name: "Body (BCA)", cards: body });
+  const meas = [["chest", "Chest", "#529cca"], ["hip", "Hip", "#9a6dd7"], ["thigh", "Thigh", "#4dab9a"], ["arm", "Arm", "#ffa344"]].map(([k, l, col]) => ({ k, l, col, pts: line(c.assess, k) })).filter((x) => x.pts.length);
+  if (meas.length) body.push({ key: "bca", title: "Body measurements", unit: "cm", dec: 1, series: meas.map((x) => S(x.l, x.col, x.pts)) });
+  const mv = new Map();
+  for (const a of c.assess) if (isN(a.mscore)) { const k = a.mpat || "Movement"; if (!mv.has(k)) mv.set(k, []); mv.get(k).push([a.d, a.mscore]); }
+  const mvc = [...mv].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, pts]) => ({ key: "movement", title: k, unit: "score out of 5", dec: 1, min: 0, max: 5, series: [S(k, "#ffa344", pts.sort((a, b) => (a[0] < b[0] ? -1 : 1)))] }));
+  if (mvc.length) out.push({ name: "Movement scores", cards: mvc });
+  const slug = (cat) => (cat || "other").toLowerCase().replace(/ and .*/, "").replace(/[^a-z]+/g, "");
   const byTest = new Map();
-  for (const p of c.perf) { const k = p.test + "|" + p.unit; if (!byTest.has(k)) byTest.set(k, { test: p.test, unit: p.unit, pts: [] }); byTest.get(k).pts.push([p.d, p.v]); }
-  const perf = [...byTest.values()].sort((a, b) => (a.test < b.test ? -1 : 1)).map((t) => ({ key: "performance", title: t.test, unit: t.unit || "", dec: 1, series: [S(t.test, "#4dab9a", t.pts.sort((a, b) => (a[0] < b[0] ? -1 : 1)))] }));
+  for (const p of c.perf) { const k = p.test + "|" + p.unit + "|" + p.cat; if (!byTest.has(k)) byTest.set(k, { test: p.test, unit: p.unit, cat: p.cat, pts: [] }); byTest.get(k).pts.push([p.d, p.v]); }
+  const perf = [...byTest.values()].sort((a, b) => (a.test < b.test ? -1 : 1)).map((t) => ({ key: "performance", cat: "perf-" + slug(t.cat), title: t.test, unit: t.unit || "", dec: 1, series: [S(t.test, "#4dab9a", t.pts.sort((a, b) => (a[0] < b[0] ? -1 : 1)))] }));
   out.push({ name: "Performance tests", cards: perf });
   return out.filter((s) => s.cards.length);
 }
 function clientPage(c, missing, updated, only) {
-  const secs = clientSections(c).map((x) => ({ ...x, cards: only ? x.cards.filter((k) => only.includes(k.key)) : x.cards })).filter((x) => x.cards.length);
+  const secs = clientSections(c).map((x) => ({ ...x, cards: only ? x.cards.filter((k) => only.includes(k.key) || only.includes(k.cat)) : x.cards })).filter((x) => x.cards.length);
   const payload = JSON.stringify(secs).replace(/</g, "\\u003c");
   const warn = missing.length ? `<div class="w">Cannot read: <b>${missing.map(esc).join(", ")}</b>. In Notion, open COACH OS, tap ••• then Connections, and add Athletic Charts.</div>` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -1412,7 +1419,7 @@ async function main() {
   for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : s.id === "streaks" ? streaksPage(s, streaks, todayIso, updated) : s.tracker ? trackerPage(s, trackerDays(habitRows, s.tracker.key), updated) : page(s, byId[s.id], updated));
   for (const c of clientData.list) {
     writeFileSync(join(dir, `client-${c.n}.html`), clientPage(c, clientData.missing, updated));
-    for (const k of ["training", "sleep", "mood", "energy", "bca", "performance"]) writeFileSync(join(dir, `client-${c.n}-${k}.html`), clientPage(c, clientData.missing, updated, [k]));
+    for (const k of ["training", "sleep", "mood", "energy", "bca", "performance", "movement", "perf-strength", "perf-hypertrophy", "perf-power", "perf-endurance", "perf-speed", "perf-mobility", "perf-posture", "perf-balance", "perf-cardiovascular", "perf-core"]) writeFileSync(join(dir, `client-${c.n}-${k}.html`), clientPage(c, clientData.missing, updated, [k]));
   }
   console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "), `nutrition days=${nutriDays.length}`);
 }
