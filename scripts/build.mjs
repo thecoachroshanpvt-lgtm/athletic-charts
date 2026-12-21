@@ -1190,6 +1190,127 @@ ${SECTIONS.map((s) => `<a href="${s.id}.html"><b style="color:${s.accent}">${Str
 }
 
 // ---------- 6. Run ----------
+// ---------- Client workspaces (one page per client; numbers and dates only, no names or notes) ----------
+const ATHLETES_DB = process.env.NOTION_ATHLETES_DB || "434d769fcf2381889036fbc1a1932a11";
+const CHECKINS_DB = process.env.NOTION_CHECKINS_DB || "43dd769fcf2381efb9d5fad098742126";
+const ASSESS_DB = process.env.NOTION_ASSESS_DB || "434d769fcf2381678e92f958f5c7aa01";
+const PERFLOG_DB = process.env.NOTION_PERFLOG_DB || "434d769fcf238146a23fc27dc4970a1e";
+const CLIENT_SESS_DB = process.env.NOTION_CLIENT_SESS_DB || "434d769fcf23819faad5fff2b548fdb3";
+const relIds = (p) => (p?.relation ?? []).map((x) => x.id);
+async function readClients() {
+  const miss = [];
+  const ath = await fetchAllRows(ATHLETES_DB);
+  const clients = new Map();
+  for (const r of ath) {
+    const n = r.properties["Athlete ID"]?.unique_id?.number;
+    if (r.properties["Coaching Type"]?.select?.name === "Personal" || n == null) continue;
+    clients.set(r.id, { n, checkins: [], assess: [], perf: [], sess: [] });
+  }
+  const each = async (db, label, fn) => {
+    let rows = [];
+    try { rows = await fetchAllRows(db); } catch (e) { miss.push(label); console.warn(label + " not readable (is it shared with the integration?):", e.message); return; }
+    for (const r of rows) for (const id of relIds(r.properties["Athlete"])) { const c = clients.get(id); if (c) fn(c, r.properties); }
+  };
+  await each(CHECKINS_DB, "Client check-ins", (c, p) => { const d = dateOf(p["Date"]); if (d) c.checkins.push({ d, sleep: num(p["Sleep (h)"]), mood: num(p["Mood (1-5)"]), energy: num(p["Energy (1-5)"]), sore: num(p["Soreness (1-5)"]), weight: num(p["Body weight (kg)"]) }); });
+  await each(ASSESS_DB, "Assessments", (c, p) => { const d = dateOf(p["Assessment Date"]); if (d) c.assess.push({ d, weight: num(p["Body Weight"]), fat: num(p["Body Fat Percentage"]), lean: num(p["Lean Body Mass"]), smm: num(p["Skeletal Muscle Mass"]), waist: num(p["Waist Circumference"]) }); });
+  await each(PERFLOG_DB, "Performance Log", (c, p) => { const d = dateOf(p["Test Date"]); const t = textOf(p["Test Name"]) || textOf(p["Record Name"]); if (d && t && isN(num(p["Result"]))) c.perf.push({ d, test: t, unit: p["Unit"]?.select?.name || "", v: num(p["Result"]) }); });
+  await each(CLIENT_SESS_DB, "Daily Sessions", (c, p) => { const d = dateOf(p["Session Date"]); if (d) c.sess.push({ d, done: p["Session Status"]?.select?.name === "Completed", rpe: num(p["Session RPE"]) }); });
+  return { list: [...clients.values()].sort((a, b) => a.n - b.n), missing: miss };
+}
+function sampleClients(today) {
+  const mk = (n, k) => {
+    const c = { n, checkins: [], assess: [], perf: [], sess: [] };
+    for (let i = 90; i >= 0; i--) {
+      const d = dayAdd(today, -i);
+      if (i % 3 !== 1) c.checkins.push({ d, sleep: Math.round((7 + Math.sin(i / 5 + k) * 1.1) * 10) / 10, mood: Math.max(1, Math.min(5, Math.round(3.5 + Math.sin(i / 7 + k) * 1.3))), energy: Math.max(1, Math.min(5, Math.round(3.3 + Math.cos(i / 6 + k) * 1.4))), sore: Math.max(1, Math.min(5, Math.round(2.5 + Math.sin(i / 4) * 1.5))), weight: i % 7 === 0 ? Math.round((80 - (90 - i) * 0.05 * k) * 10) / 10 : null });
+      if (i % 3 === 0) c.sess.push({ d, done: i % 9 !== 0, rpe: 6 + (i % 4) });
+      if (i % 30 === 0) { c.assess.push({ d, weight: 80 - (90 - i) * 0.05 * k, fat: 24 - (90 - i) * 0.03 * k, lean: 60 + (90 - i) * 0.02, smm: 32 + (90 - i) * 0.01, waist: 90 - (90 - i) * 0.04 * k }); c.perf.push({ d, test: "Back squat 5RM", unit: "kg", v: 80 + (90 - i) * 0.3 * k }); c.perf.push({ d, test: "Plank hold", unit: "seconds", v: 60 + (90 - i) * 0.5 }); }
+    }
+    return c;
+  };
+  return { list: [mk(1, 1), mk(2, 1.5)], missing: [] };
+}
+const weekStart = (iso) => { const d = new Date(Date.parse(iso + "T00:00:00Z")); const k = (d.getUTCDay() + 6) % 7; return dayAdd(iso, -k); };
+function clientSections(c) {
+  const line = (rows, key) => rows.filter((r) => isN(r[key])).map((r) => [r.d, r[key]]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  const S = (label, color, pts) => ({ label, color, pts });
+  const out = [];
+  const wk = new Map();
+  for (const s of c.sess) if (s.done) { const w = weekStart(s.d); wk.set(w, (wk.get(w) ?? 0) + 1); }
+  const train = [];
+  if (wk.size) train.push({ title: "Sessions completed per week", unit: "sessions", dec: 0, bar: true, series: [S("Sessions", "#529cca", [...wk].sort((a, b) => (a[0] < b[0] ? -1 : 1)))] });
+  const rpe = line(c.sess.filter((s) => s.done), "rpe");
+  if (rpe.length) train.push({ title: "Session effort (RPE)", unit: "out of 10", dec: 1, min: 0, max: 10, series: [S("RPE", "#ffa344", rpe)] });
+  out.push({ name: "Training", cards: train });
+  const chk = [];
+  const sl = line(c.checkins, "sleep"); if (sl.length) chk.push({ title: "Sleep", unit: "hours", dec: 1, min: 0, max: 12, series: [S("Sleep", "#9a6dd7", sl)] });
+  const mo = line(c.checkins, "mood"), en = line(c.checkins, "energy");
+  if (mo.length || en.length) chk.push({ title: "Mood and energy", unit: "out of 5", dec: 1, min: 0, max: 5, series: [S("Mood", "#ffdc49", mo), S("Energy", "#ffa344", en)].filter((s) => s.pts.length) });
+  const so = line(c.checkins, "sore"); if (so.length) chk.push({ title: "Soreness", unit: "out of 5", dec: 1, min: 0, max: 5, series: [S("Soreness", "#e255a1", so)] });
+  out.push({ name: "Daily check-in", cards: chk });
+  const body = [];
+  const wt = [...line(c.assess, "weight"), ...line(c.checkins, "weight")].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  if (wt.length) body.push({ title: "Body weight", unit: "kg", dec: 1, series: [S("Weight", "#529cca", wt)] });
+  const fat = line(c.assess, "fat"); if (fat.length) body.push({ title: "Body fat", unit: "%", dec: 1, series: [S("Body fat", "#ff7369", fat)] });
+  const ln = line(c.assess, "lean"), sm = line(c.assess, "smm");
+  if (ln.length || sm.length) body.push({ title: "Lean and muscle mass", unit: "kg", dec: 1, series: [S("Lean mass", "#4dab9a", ln), S("Skeletal muscle", "#9a6dd7", sm)].filter((s) => s.pts.length) });
+  const wa = line(c.assess, "waist"); if (wa.length) body.push({ title: "Waist", unit: "cm", dec: 1, series: [S("Waist", "#ffa344", wa)] });
+  out.push({ name: "Body (BCA)", cards: body });
+  const byTest = new Map();
+  for (const p of c.perf) { const k = p.test + "|" + p.unit; if (!byTest.has(k)) byTest.set(k, { test: p.test, unit: p.unit, pts: [] }); byTest.get(k).pts.push([p.d, p.v]); }
+  const perf = [...byTest.values()].sort((a, b) => (a.test < b.test ? -1 : 1)).map((t) => ({ title: t.test, unit: t.unit || "", dec: 1, series: [S(t.test, "#4dab9a", t.pts.sort((a, b) => (a[0] < b[0] ? -1 : 1)))] }));
+  out.push({ name: "Performance tests", cards: perf });
+  return out.filter((s) => s.cards.length);
+}
+function clientPage(c, missing, updated) {
+  const secs = clientSections(c);
+  const payload = JSON.stringify(secs).replace(/</g, "\\u003c");
+  const warn = missing.length ? `<div class="w">Cannot read: <b>${missing.map(esc).join(", ")}</b>. In Notion, open COACH OS, tap ••• then Connections, and add Athletic Charts.</div>` : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta http-equiv="refresh" content="900"><title>Client ATH-${c.n}</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+:root{--bg:#191919;--tx:rgba(255,255,255,.81);--mu:rgba(255,255,255,.46);--ln:rgba(255,255,255,.094);--wbg:rgba(255,163,68,.12)}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--tx:#37352f;--mu:rgba(55,53,47,.55);--ln:rgba(55,53,47,.09);--wbg:rgba(217,115,13,.1)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif;font-size:16px;line-height:1.5;padding:8px 6px;-webkit-font-smoothing:antialiased}
+h2{font-size:16px;font-weight:600;margin:18px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--ln)}h2:first-of-type{margin-top:0}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:14px 32px}
+@media(max-width:620px){.g{grid-template-columns:1fr}}
+.h{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.h b{font-size:14px;font-weight:500}.h span{font-size:13px;color:var(--mu);white-space:nowrap}
+.box{position:relative;height:170px;margin-top:4px}
+.e{color:var(--mu);font-size:14px;padding:20px 2px}
+.w{background:var(--wbg);border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:14px}
+.f{color:var(--mu);font-size:12px;margin-top:14px}
+</style></head><body>
+${warn}<div id="root"></div>
+<div class="f">Dates and numbers only. Updated ${updated}.</div>
+<script>
+const S=${payload};
+const cs=getComputedStyle(document.documentElement),mu=cs.getPropertyValue("--mu").trim(),ln=cs.getPropertyValue("--ln").trim();
+const fmt=(s)=>{const d=new Date(s+"T00:00:00Z");return d.getUTCDate()+" "+d.toLocaleString("en",{month:"short",timeZone:"UTC"});};
+const root=document.getElementById("root");
+if(!S.length){root.innerHTML='<div class="e">No numbers for this client yet. Add check-ins, assessments, tests or sessions in Notion and this page fills in.</div>';}
+S.forEach((sec)=>{
+  const h=document.createElement("h2");h.textContent=sec.name;root.appendChild(h);
+  const g=document.createElement("div");g.className="g";root.appendChild(g);
+  sec.cards.forEach((c)=>{
+    const d=document.createElement("div");
+    const last=c.series[0].pts[c.series[0].pts.length-1];
+    d.innerHTML='<div class="h"><b></b><span></span></div><div class="box"><canvas></canvas></div>';
+    d.querySelector("b").textContent=c.title;
+    d.querySelector("span").textContent=c.series.length===1&&last?(last[1].toFixed(c.dec)+" "+c.unit):c.unit;
+    g.appendChild(d);
+    const labels=[...new Set(c.series.flatMap((s)=>s.pts.map((p)=>p[0])))].sort();
+    new Chart(d.querySelector("canvas"),{type:c.bar?"bar":"line",data:{labels,datasets:c.series.map((s)=>({label:s.label,data:labels.map((l)=>{const p=s.pts.find((q)=>q[0]===l);return p?p[1]:null;}),borderColor:s.color,backgroundColor:c.bar?s.color+"cc":s.color,pointBackgroundColor:s.color,pointRadius:labels.length>40?0:3,borderWidth:2,tension:.3,spanGaps:true,borderRadius:3}))},
+      options:{responsive:true,maintainAspectRatio:false,animation:false,plugins:{legend:{display:c.series.length>1,labels:{color:mu,boxWidth:10,font:{size:11}}},tooltip:{callbacks:{title:(i)=>fmt(labels[i[0].dataIndex]),label:(i)=>i.dataset.label+": "+(i.parsed.y===null?"":i.parsed.y.toFixed(c.dec))+" "+c.unit}}},
+        scales:{x:{grid:{display:false},ticks:{maxTicksLimit:5,color:mu,font:{size:11},callback:function(v){return fmt(this.getLabelForValue(v));}}},y:{min:c.min,max:c.max,beginAtZero:!!c.bar,grid:{color:ln},border:{display:false},ticks:{color:mu,font:{size:11},precision:c.bar?0:undefined}}}}});
+  });
+});
+</script></body></html>`;
+}
+
 async function main() {
   let habitRows = [], streaks = { left: [], right: [] }, nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
   if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power } = sampleData());
@@ -1243,6 +1364,9 @@ async function main() {
     streaks = buildStreaks(sRows, nRows, hRows, todayIso);
     streaks.missing = miss;
   }
+  let clientData = { list: [], missing: [] };
+  if (SAMPLE) clientData = sampleClients(todayIso);
+  else { try { clientData = await readClients(); } catch (e) { clientData.missing.push("Athletes"); console.warn("Clients not readable (is COACH OS shared with the integration?):", e.message); } }
   const ps = perfCharts(perf, body);
   const byId = {
     "body-composition": bodyCharts(body),
@@ -1285,6 +1409,7 @@ async function main() {
   const updated = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
   writeFileSync(join(dir, "index.html"), indexPage(updated));
   for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : s.id === "streaks" ? streaksPage(s, streaks, todayIso, updated) : s.tracker ? trackerPage(s, trackerDays(habitRows, s.tracker.key), updated) : page(s, byId[s.id], updated));
+  for (const c of clientData.list) writeFileSync(join(dir, `client-${c.n}.html`), clientPage(c, clientData.missing, updated));
   console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "), `nutrition days=${nutriDays.length}`);
 }
 main().catch((e) => { console.error("BUILD FAILED:", e.message); process.exit(1); });
