@@ -1204,7 +1204,7 @@ async function readClients() {
   for (const r of ath) {
     const n = r.properties["Athlete ID"]?.unique_id?.number;
     if (r.properties["Coaching Type"]?.select?.name === "Personal" || n == null) continue;
-    clients.set(r.id, { n, checkins: [], assess: [], perf: [], sess: [] });
+    clients.set(r.id, { n, rowId: r.id, checkins: [], assess: [], perf: [], sess: [] });
   }
   const each = async (db, label, fn) => {
     let rows = [];
@@ -1319,6 +1319,61 @@ S.forEach((sec)=>{
 </script></body></html>`;
 }
 
+// ---- Client test trackers: each client has their own copy of the Personal Room test tables inside their "BCA & Performance" page ----
+const TRK = {
+  "Body (BCA)": ["body", (r) => readBody(r)], "Body Measurement": ["meas", (r) => readMeas(r)], "Posture tracker": ["posture", (r) => readPosture(r)],
+  "Mobility tracker": ["mobility", (r) => readSided(r, MOBILITY_FIELDS)], "Balance tracker": ["balance", (r) => readSided(r, BALANCE_FIELDS)],
+  "Core tracker": ["core", (r) => readSided(r, CORE_FIELDS)], "McGill torso endurance": ["mcgill", (r) => readMcgill(r)],
+  "Skill tracker": ["skill", (r) => readSided(r, SKILL_FIELDS)], "Movement screen": ["screen", (r) => readScreen(r)],
+  "Heart & Cardio health": ["heart", (r) => readHeart(r)], "Cardio sessions and tests": ["cardio", (r) => readCardio(r)],
+  "Conditioning workouts": ["cond", (r) => readCond(r)], "Hyrox": ["hyrox", (r) => readHyrox(r)],
+  "Endurance tracker": ["endur", (r) => readEndurance(r)], "Strength tracker": ["strength", (r) => readStrength(r)],
+  "SAQ tracker": ["saq", (r) => readSaq(r)], "Power tracker": ["power", (r) => readPower(r)],
+};
+async function childBlocks(id) {
+  let out = [], cursor;
+  do { const r = await notion(`/v1/blocks/${id}/children?page_size=100${cursor ? "&start_cursor=" + cursor : ""}`); out = out.concat(r.results); cursor = r.has_more ? r.next_cursor : undefined; } while (cursor);
+  return out;
+}
+async function findHub(id, depth = 0) {
+  for (const b of await childBlocks(id)) {
+    if (b.type !== "child_page") continue;
+    if (b.child_page.title === "BCA & Performance") return b.id;
+    if (depth < 2) { const h = await findHub(b.id, depth + 1); if (h) return h; }
+  }
+  return null;
+}
+async function readClientTrackers(athleteRowId) {
+  const hub = await findHub(athleteRowId);
+  if (!hub) return null;
+  const d = {};
+  for (const k of Object.values(TRK)) d[k[0]] = [];
+  for (const box of (await childBlocks(hub)).filter((b) => b.type === "child_page")) {
+    for (const b of await childBlocks(box.id)) {
+      if (b.type !== "child_database") continue;
+      const t = TRK[b.child_database.title];
+      if (!t) continue;
+      try { d[t[0]] = t[1](await fetchAllRows(b.id)); } catch (e) { console.warn("Client table not readable:", b.child_database.title, e.message); }
+    }
+  }
+  return d;
+}
+function clientTrackerCharts(d) {
+  const o = {
+    "body-composition": bodyCharts(d.body), "body-measurements": measCharts(d.body, d.meas),
+    posture: postureCharts(d.posture), "flexibility-mobility": sidedCharts(d.mobility, MOBILITY_TABS), balance: sidedCharts(d.balance, BALANCE_TABS),
+    "core-tracker": sidedCharts(d.core, CORE_TABS), "core-mcgill": mcgillCard(d.mcgill),
+    core: [...mcgillCard(d.mcgill), ...sidedCharts(d.core, CORE_TABS)],
+    "movement-skill": sidedCharts(d.skill, SKILL_TABS), "movement-screen": screenCard(d.screen),
+    "movement-skills": [...screenCard(d.screen), ...sidedCharts(d.skill, SKILL_TABS)],
+    "cardio-heart": heartCharts(d.heart), "cardio-sessions": cardioCharts(d.cardio), "cardio-conditioning": condCharts(d.cond), "cardio-hyrox": hyroxCard(d.hyrox),
+    cardiovascular: [...heartCharts(d.heart), ...cardioCharts(d.cardio), ...condCharts(d.cond), ...hyroxCard(d.hyrox)],
+    "muscular-endurance": enduranceCharts(d.endur), "muscular-strength": strengthCharts(d.strength, d.body), saq: saqCharts(d.saq), power: powerCharts(d.power),
+  };
+  for (const k of Object.keys(o)) if (k !== "body-composition" && k !== "body-measurements") o[k] = o[k].filter((c) => c.tabs || c.points.length || c.keep);
+  return o;
+}
+
 async function main() {
   let habitRows = [], streaks = { left: [], right: [] }, nutriDays = [], body, meas, perf, heart = [], posture = [], mobility = [], balance = [], core = [], mcgill = [], skill = [], screen = [], cardio = [], cond = [], hyrox = [], endur = [], strength = [], saq = [], power = [];
   if (SAMPLE) ({ body, meas, perf, heart, posture, mobility, balance, core, mcgill, skill, screen, cardio, cond, hyrox, endur, strength, saq, power } = sampleData());
@@ -1375,6 +1430,8 @@ async function main() {
   let clientData = { list: [], missing: [] };
   if (SAMPLE) clientData = sampleClients(todayIso);
   else { try { clientData = await readClients(); } catch (e) { clientData.missing.push("Athletes"); console.warn("Clients not readable (is COACH OS shared with the integration?):", e.message); } }
+  if (SAMPLE) { const sd = sampleData(); for (const c of clientData.list) c.trk = { body: sd.body, meas: sd.meas, posture: sd.posture, mobility: sd.mobility, balance: sd.balance, core: sd.core, mcgill: sd.mcgill, skill: sd.skill, screen: sd.screen, heart: sd.heart, cardio: sd.cardio, cond: sd.cond, hyrox: sd.hyrox, endur: sd.endur, strength: sd.strength, saq: sd.saq, power: sd.power }; }
+  else for (const c of clientData.list) { try { c.trk = await readClientTrackers(c.rowId); } catch (e) { console.warn("Client test tables not readable:", e.message); } }
   const ps = perfCharts(perf, body);
   const byId = {
     "body-composition": bodyCharts(body),
@@ -1419,6 +1476,7 @@ async function main() {
   for (const s of SECTIONS) writeFileSync(join(dir, `${s.id}.html`), s.id === "nutrition" ? nutritionPage(s, nutriDays, updated) : s.id === "streaks" ? streaksPage(s, streaks, todayIso, updated) : s.tracker ? trackerPage(s, trackerDays(habitRows, s.tracker.key), updated) : page(s, byId[s.id], updated));
   for (const c of clientData.list) {
     writeFileSync(join(dir, `client-${c.n}.html`), clientPage(c, clientData.missing, updated));
+    if (c.trk) for (const [id, cards] of Object.entries(clientTrackerCharts(c.trk))) writeFileSync(join(dir, `client-${c.n}-${id}.html`), page(SECTIONS.find((x) => x.id === id), cards, updated));
     for (const k of ["training", "sleep", "mood", "energy", "bca", "performance", "movement", "perf-strength", "perf-hypertrophy", "perf-power", "perf-endurance", "perf-speed", "perf-mobility", "perf-posture", "perf-balance", "perf-cardiovascular", "perf-core"]) writeFileSync(join(dir, `client-${c.n}-${k}.html`), clientPage(c, clientData.missing, updated, [k]));
   }
   console.log("Built:", Object.entries(byId).map(([k, v]) => `${k}=${v.length}`).join(", "), `nutrition days=${nutriDays.length}`);
